@@ -2,7 +2,7 @@
 
 ![huruwave](assets/huruwave-wordmark.png)
 
-An Omarchy-native music player: YouTube Music, Apple Music and local
+An Omarchy-native music player: YouTube Music, Apple Music, SoundCloud and local
 files in one window that follows the desktop theme.
 
 ![huruwave playing a track](docs/screenshot.png)
@@ -18,8 +18,10 @@ bin/test         # the Qt Test binary, offscreen
 
 ./build/huruwave --search "boards of canada"                        # open with results
 ./build/huruwave --search "aphex twin" --provider apple             # search Apple Music
+./build/huruwave --search "aphex twin" --provider soundcloud        # search SoundCloud
 ./build/huruwave --search "aphex twin" --no-window --json           # headless, for scripts
 ./build/huruwave --search "aphex twin" --provider apple --no-window # headless, Apple
+./build/huruwave --search "aphex twin" --provider soundcloud --no-window --json
 ./build/huruwave --playlist LM                                      # your Liked Music
 ./build/huruwave --cookies-status                                   # is the session real?
 ./build/huruwave --widevine-status                                  # can it play full Apple tracks?
@@ -49,6 +51,19 @@ build there — just run `huruwave`.
 
 Album art shown in the screenshot comes from Apple's catalog artwork
 (`is1-ssl.mzstatic.com`), the same URLs the search results use.
+
+## SoundCloud
+
+Searching SoundCloud needs no account: the API's `client_id` is read from
+soundcloud.com's own JavaScript bundle once and cached in
+`~/.cache/huruwave/soundcloud-client-id`, then reused for a week (it rotates, so a
+refused request re-reads it once).
+
+Playback goes through the same engine as everything else — mpv with yt-dlp
+resolving the permalink. **Not every track plays**: licensed label uploads are
+served as DRM (`cbc-encrypted-hls`) and yt-dlp refuses them, so such a row carries
+no play URL, shows ↗ instead of a number, and opens the track's soundcloud.com page
+in your browser. The status line says how many of the results are playable in-app.
 
 ## License
 

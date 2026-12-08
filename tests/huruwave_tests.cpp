@@ -6,6 +6,7 @@
 #include "applemusic.h"
 #include "applesession.h"
 #include "config.h"
+#include "soundcloud.h"
 #include "theme.h"
 #include "visualizer.h"
 #include "widevine.h"
@@ -26,6 +27,8 @@ private slots:
     void readsQuotedAndBareValues();
     void parsesYtMusicSearchPayload();
     void parsesAppleMusicSearchPayload();
+    void parsesSoundCloudSearchPayload();
+    void findsTheSoundCloudClientId();
     void describesCookieSessions();
     void readsConfigValues();
     void parsesCavaFrames();
@@ -268,6 +271,117 @@ void HuruwaveTests::parsesAppleMusicSearchPayload()
 
     QVERIFY(AppleMusic::parseResults(QByteArrayLiteral("not json")).isEmpty());
     QVERIFY(AppleMusic::parseResults(QByteArrayLiteral("{}")).isEmpty());
+}
+
+// The shape the API uses for a track's streams: a list of {format:{protocol}}.
+// Named so the test's fixtures stay readable, and so the encrypted case is
+// obviously "no plain protocol among them" rather than a brace puzzle.
+static QJsonObject mediaOf(const QStringList &protocols)
+{
+    QJsonArray transcodings;
+    for (const QString &protocol : protocols) {
+        QJsonObject format;
+        format.insert(QStringLiteral("protocol"), protocol);
+        QJsonObject entry;
+        entry.insert(QStringLiteral("format"), format);
+        transcodings.append(entry);
+    }
+    QJsonObject media;
+    media.insert(QStringLiteral("transcodings"), transcodings);
+    return media;
+}
+
+// SoundCloud's search endpoint mixes tracks, playlists and users, and it says of
+// each track whether a plain (unencrypted) transcoding exists. That flag is the
+// difference between a row that plays through mpv and one that must open its
+// soundcloud.com page instead, so it is tested rather than trusted.
+void HuruwaveTests::parsesSoundCloudSearchPayload()
+{
+    const QJsonObject plain{
+        {QStringLiteral("kind"), QStringLiteral("track")},
+        {QStringLiteral("id"), 293},
+        {QStringLiteral("title"), QStringLiteral("Flickermood")},
+        {QStringLiteral("duration"), 213886},
+        {QStringLiteral("permalink_url"), QStringLiteral("https://soundcloud.com/forss/flickermood")},
+        {QStringLiteral("artwork_url"),
+         QStringLiteral("https://i1.sndcdn.com/artworks-000067273316-smsiqx-large.jpg")},
+        {QStringLiteral("streamable"), true},
+        {QStringLiteral("user"), QJsonObject{{QStringLiteral("username"), QStringLiteral("Forss")}}},
+        {QStringLiteral("publisher_metadata"),
+         QJsonObject{{QStringLiteral("album_title"), QStringLiteral("Soulhack")}}},
+        {QStringLiteral("media"), mediaOf({QStringLiteral("hls"), QStringLiteral("progressive")})}};
+
+    // A licensed label upload: every transcoding is encrypted, so yt-dlp refuses
+    // it ("This video is DRM protected") and the row must not be queued.
+    const QJsonObject encrypted{
+        {QStringLiteral("kind"), QStringLiteral("track")},
+        {QStringLiteral("id"), QJsonValue(static_cast<qint64>(2328663164))},
+        {QStringLiteral("title"), QStringLiteral("Naraka")},
+        {QStringLiteral("duration"), 301284},
+        {QStringLiteral("permalink_url"), QStringLiteral("https://soundcloud.com/boardsofcanada/naraka")},
+        {QStringLiteral("artwork_url"),
+         QStringLiteral("https://i1.sndcdn.com/artworks-0CnRyK2qLjZw-0-large.png")},
+        {QStringLiteral("streamable"), true},
+        {QStringLiteral("user"),
+         QJsonObject{{QStringLiteral("username"), QStringLiteral("Boards of Canada")}}},
+        {QStringLiteral("media"),
+         mediaOf({QStringLiteral("cbc-encrypted-hls"), QStringLiteral("ctr-encrypted-hls")})}};
+
+    const QJsonObject playlist{{QStringLiteral("kind"), QStringLiteral("playlist")},
+                               {QStringLiteral("id"), 1},
+                               {QStringLiteral("title"), QStringLiteral("a playlist")}};
+
+    const QJsonObject payload{
+        {QStringLiteral("collection"), QJsonArray{plain, playlist, encrypted}},
+        {QStringLiteral("total_results"), 25743}};
+    const QByteArray encoded = QJsonDocument(payload).toJson(QJsonDocument::Compact);
+
+    const QVariantList tracks = SoundCloud::parseSearch(encoded);
+    QCOMPARE(tracks.size(), 2);  // the playlist is dropped
+
+    const QVariantMap first = tracks.at(0).toMap();
+    QCOMPARE(first.value(QStringLiteral("title")).toString(), QStringLiteral("Flickermood"));
+    QCOMPARE(first.value(QStringLiteral("artist")).toString(), QStringLiteral("Forss"));
+    QCOMPARE(first.value(QStringLiteral("album")).toString(), QStringLiteral("Soulhack"));
+    QCOMPARE(first.value(QStringLiteral("duration")).toString(), QStringLiteral("3:33"));  // 213886 ms
+    QCOMPARE(first.value(QStringLiteral("playable")).toBool(), true);
+    QCOMPARE(first.value(QStringLiteral("url")).toString(),
+             QStringLiteral("https://soundcloud.com/forss/flickermood"));
+    QCOMPARE(first.value(QStringLiteral("source")).toString(), QStringLiteral("soundcloud"));
+    // 100 px "-large" upscaled to the panel's 500 px name.
+    QVERIFY(first.value(QStringLiteral("thumbnail")).toString().endsWith(QStringLiteral("-t500x500.jpg")));
+
+    const QVariantMap second = tracks.at(1).toMap();
+    QCOMPARE(second.value(QStringLiteral("title")).toString(), QStringLiteral("Naraka"));
+    QCOMPARE(second.value(QStringLiteral("duration")).toString(), QStringLiteral("5:01"));  // 301284 ms
+    QCOMPARE(second.value(QStringLiteral("playable")).toBool(), false);
+    QVERIFY(second.value(QStringLiteral("url")).toString().isEmpty());
+    QCOMPARE(second.value(QStringLiteral("webUrl")).toString(),
+             QStringLiteral("https://soundcloud.com/boardsofcanada/naraka"));
+
+    QVERIFY(SoundCloud::parseSearch(QByteArrayLiteral("not json")).isEmpty());
+    QVERIFY(SoundCloud::parseSearch(QByteArrayLiteral("{}")).isEmpty());
+}
+
+// The client id is not issued to us: it is read out of soundcloud.com's own
+// bundle, so both the pattern and the script list are worth a test -- a wrong
+// regex means every search fails with a neatly phrased error nobody can act on.
+void HuruwaveTests::findsTheSoundCloudClientId()
+{
+    QCOMPARE(SoundCloud::parseClientId(
+                 QByteArrayLiteral("var a={client_id:\"ZQwbK1JR6Svs9xsJzQ0oDqiegz0A2U8d\",x:1}")),
+             QStringLiteral("ZQwbK1JR6Svs9xsJzQ0oDqiegz0A2U8d"));
+    QCOMPARE(SoundCloud::parseClientId(QByteArrayLiteral("client_id = \"0123456789abcdef0123456789abcdef\"")),
+             QStringLiteral("0123456789abcdef0123456789abcdef"));
+    QVERIFY(SoundCloud::parseClientId(QByteArrayLiteral("var b={other:1}")).isEmpty());
+
+    const QStringList scripts = SoundCloud::parseScriptUrls(QByteArrayLiteral(
+        "<script crossorigin src=\"https://a-v2.sndcdn.com/assets/55-d23c1b89.js\"></script>"
+        "<script src=\"/assets/app.js\"></script>"
+        "<script src=\"data:text/javascript,1\"></script>"));
+    QCOMPARE(scripts.size(), 2);
+    QCOMPARE(scripts.at(0), QStringLiteral("https://a-v2.sndcdn.com/assets/55-d23c1b89.js"));
+    QCOMPARE(scripts.at(1), QStringLiteral("https://soundcloud.com/assets/app.js"));
 }
 
 // A cookie file that exists is not a session. The file this check exists for held

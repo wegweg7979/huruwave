@@ -28,7 +28,7 @@ ApplicationWindow {
     property int repeatMode: 0   // 0 = off, 1 = all, 2 = one
     property string viewTitle: qsTr("Search")
     property string statusLine: ""
-    // Which catalog the search box talks to: "ytmusic" or "apple".
+    // Which catalog the search box talks to: "ytmusic", "apple" or "soundcloud".
     property string provider: "ytmusic"
 
     // The in-app Apple Music surface. `appleWebAvailable` comes from C++ and is
@@ -90,6 +90,8 @@ ApplicationWindow {
         window.statusLine = qsTr("searching…")
         if (window.provider === "apple")
             apple.search(text)
+        else if (window.provider === "soundcloud")
+            soundcloud.search(text)
         else
             ytmusic.search(text)
     }
@@ -127,8 +129,8 @@ ApplicationWindow {
             window.statusLine = qsTr("full track — press play in the panel")
     }
 
-    // A row with nothing to play (an Apple track with no preview) opens its
-    // catalog page rather than pretending to play.
+    // A row with nothing to play (an Apple track with no preview, a DRM-locked
+    // SoundCloud upload) opens its catalog page rather than pretending to play.
     function activateTrack(list, index) {
         if (index < 0 || index >= list.count)
             return
@@ -143,7 +145,7 @@ ApplicationWindow {
                 return
             }
             Qt.openUrlExternally(track.webUrl)
-            window.statusLine = qsTr("no preview available — opened in your browser")
+            window.statusLine = qsTr("not playable in-app — opened in your browser")
         }
     }
 
@@ -267,6 +269,32 @@ ApplicationWindow {
                     ++playable
             window.statusLine = qsTr("%1 songs from Apple Music · %2 with a preview")
                                     .arg(tracks.length).arg(playable)
+            window.adoptMetadataForCurrent(tracks)
+        }
+
+        function onFailed(message) {
+            window.statusLine = message
+        }
+    }
+
+    Connections {
+        target: soundcloud
+
+        function onTracksReady(tracks) {
+            results.clear()
+            for (let i = 0; i < tracks.length; ++i)
+                results.append(tracks[i])
+            // Say how many can actually play: licensed label uploads are served
+            // as DRM and no engine here can decode them, so "20 tracks" alone
+            // would promise more than SoundCloud gives.
+            let playable = 0
+            for (let i = 0; i < tracks.length; ++i)
+                if (tracks[i].url && tracks[i].url.length > 0)
+                    ++playable
+            window.statusLine = tracks.length > 0
+                    ? qsTr("%1 tracks from SoundCloud · %2 playable in-app")
+                          .arg(tracks.length).arg(playable)
+                    : qsTr("nothing found")
             window.adoptMetadataForCurrent(tracks)
         }
 
@@ -402,9 +430,9 @@ ApplicationWindow {
                         elide: Text.ElideRight
                     }
 
-                    // Which catalog the search box is pointed at. Two words, not a
-                    // dropdown: there are only ever two, and the accent marks the
-                    // live one.
+                    // Which catalog the search box is pointed at. Three words, not
+                    // a dropdown: there are only ever three, and the accent marks
+                    // the live one.
                     Row {
                         Layout.alignment: Qt.AlignVCenter
                         spacing: 14
@@ -427,6 +455,16 @@ ApplicationWindow {
                             font.letterSpacing: 1
                             HoverHandler { cursorShape: Qt.PointingHandCursor }
                             TapHandler { onTapped: window.provider = "apple" }
+                        }
+
+                        Text {
+                            text: qsTr("SOUNDCLOUD")
+                            color: window.provider === "soundcloud" ? theme.accent : theme.muted
+                            font.family: theme.fontFamily
+                            font.pixelSize: 11
+                            font.letterSpacing: 1
+                            HoverHandler { cursorShape: Qt.PointingHandCursor }
+                            TapHandler { onTapped: window.provider = "soundcloud" }
                         }
                     }
 
@@ -458,7 +496,9 @@ ApplicationWindow {
                             visible: searchField.text.length === 0 && !searchField.activeFocus
                             text: window.provider === "apple"
                                   ? qsTr("Search Apple Music")
-                                  : qsTr("Search YouTube Music")
+                                  : (window.provider === "soundcloud"
+                                     ? qsTr("Search SoundCloud")
+                                     : qsTr("Search YouTube Music"))
                             color: theme.muted
                             font.family: theme.fontFamily
                             font.pixelSize: 13
@@ -524,7 +564,7 @@ ApplicationWindow {
                     width: parent.width - 80
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.WordWrap
-                    text: ytmusic.busy ? qsTr("working…")
+                    text: (ytmusic.busy || apple.busy || soundcloud.busy) ? qsTr("working…")
                                        : qsTr("Type a search above, or pick Your Likes in the sidebar.")
                     color: theme.muted
                     font.family: theme.fontFamily

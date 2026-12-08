@@ -19,6 +19,7 @@
 #include "applemusic.h"
 #include "applesession.h"
 #include "player.h"
+#include "soundcloud.h"
 #include "theme.h"
 #include "visualizer.h"
 #include "widevine.h"
@@ -158,7 +159,8 @@ int main(int argc, char *argv[])
     QCommandLineOption searchOption({QStringLiteral("s"), QStringLiteral("search")},
                                    QStringLiteral("search and print the results"), QStringLiteral("query"));
     QCommandLineOption providerOption(QStringLiteral("provider"),
-                                      QStringLiteral("which catalog to search: ytmusic (default) or apple"),
+                                      QStringLiteral("which catalog to search: ytmusic (default), "
+                                                     "apple or soundcloud"),
                                       QStringLiteral("name"), QStringLiteral("ytmusic"));
     QCommandLineOption playlistOption(QStringLiteral("playlist"),
                                       QStringLiteral("load one of your playlists by id "
@@ -195,6 +197,7 @@ int main(int argc, char *argv[])
     Theme theme;
     YtMusic provider;
     AppleMusic apple;
+    SoundCloud soundcloud;
     Player player;
     Visualizer visualizer;
 
@@ -251,10 +254,14 @@ int main(int argc, char *argv[])
 
     const QString query = parser.value(searchOption).trimmed();
     const QString playlist = parser.value(playlistOption).trimmed();
-    const bool appleWanted = parser.value(providerOption).trimmed().toLower() == QStringLiteral("apple");
+    const QString providerName = parser.value(providerOption).trimmed().toLower();
+    const bool appleWanted = providerName == QStringLiteral("apple");
+    const bool soundCloudWanted = providerName == QStringLiteral("soundcloud");
     const bool asJson = parser.isSet(jsonOption);
     if (!query.isEmpty() && parser.isSet(noWindowOption)) {
         const QString wanted = query;
+        if (soundCloudWanted)
+            return runHeadless<SoundCloud>(soundcloud, [wanted](SoundCloud &p) { p.search(wanted); }, asJson);
         return appleWanted
                    ? runHeadless<AppleMusic>(apple, [wanted](AppleMusic &p) { p.search(wanted); }, asJson)
                    : runHeadless<YtMusic>(provider, [wanted](YtMusic &p) { p.search(wanted); }, asJson);
@@ -282,6 +289,7 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty(QStringLiteral("player"), &player);
     engine.rootContext()->setContextProperty(QStringLiteral("ytmusic"), &provider);
     engine.rootContext()->setContextProperty(QStringLiteral("apple"), &apple);
+    engine.rootContext()->setContextProperty(QStringLiteral("soundcloud"), &soundcloud);
     engine.rootContext()->setContextProperty(QStringLiteral("visualizer"), &visualizer);
     // What the window needs to know about the DRM surface: whether it exists here
     // (build AND machine), and what it would use. QML only ever opens the surface
@@ -305,9 +313,9 @@ int main(int argc, char *argv[])
     // A search given on the command line is run by the window once it exists,
     // which makes `huruwave --search 'boards of canada'` a usable demo.
     engine.rootContext()->setContextProperty(QStringLiteral("initialQuery"), query);
-    engine.rootContext()->setContextProperty(QStringLiteral("initialProvider"),
-                                             appleWanted ? QStringLiteral("apple")
-                                                         : QStringLiteral("ytmusic"));
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("initialProvider"),
+        (appleWanted || soundCloudWanted) ? providerName : QStringLiteral("ytmusic"));
     engine.rootContext()->setContextProperty(QStringLiteral("initialPlaylist"), playlist);
     // --apple-web: the surface opens on this URL as soon as the window is up. It is
     // what makes the DRM path testable from a shell (and what a desktop file would
