@@ -1,5 +1,5 @@
 # huruwave.spec — an Omarchy-native music player: YouTube Music, the Apple Music
-# catalog and local files in one window that follows the desktop theme.
+# catalog, SoundCloud and local files in one window that follows the desktop theme.
 #
 # huruwave (https://github.com/wegweg7979/huruwave, MIT) is a plain C++17
 # CMake/Qt6 app: `bin/build` is the build, `pkgbuild/` the launcher entry and
@@ -14,9 +14,9 @@
 %global debug_package %{nil}
 
 Name:           huruwave
-Version:        0.2.2
+Version:        0.2.3
 Release:        1%{?dist}
-Summary:        An Omarchy-native music player: YouTube Music, Apple Music search and local files
+Summary:        An Omarchy-native music player: YouTube Music, Apple Music, SoundCloud and local files
 
 License:        MIT
 URL:            https://github.com/wegweg7979/huruwave
@@ -67,11 +67,11 @@ Requires:       qt6-qtwebengine
 Recommends:     cava
 
 %description
-huruwave plays music from three places in one window that follows the desktop
+huruwave plays music from four places in one window that follows the desktop
 theme: YouTube Music (search, your own playlists, queue, scrub, shuffle, repeat),
 the Apple Music catalog (search, Apple's 30-second previews, and — with the DRM
-surface built in — the full tracks in-window through Apple's own web player) and
-local files
+surface built in — the full tracks in-window through Apple's own web player),
+SoundCloud (search, full tracks) and local files
 dropped on the window.
 
 The audio engine is mpv over its JSON IPC socket and the spectrum bars are drawn
@@ -123,6 +123,26 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/huruwave.desktop
 %{_datadir}/applications/huruwave.desktop
 
 %changelog
+* Tue Dec 08 2026 wegweg7979 <diode-crumble-0h@icloud.com> - 0.2.3-1
+- SoundCloud is a search source beside YouTube Music and Apple Music. Search goes
+  through SoundCloud's own api-v2: the client_id it needs is not issued to anyone
+  (it is printed in one of soundcloud.com's JavaScript bundles), so it is read from
+  there, cached a week in ~/.cache/huruwave/soundcloud-client-id, and re-read once
+  if SoundCloud refuses it. A cold search costs that one crawl (~6 MB, ~0.7 s); a
+  warm one is a single request.
+- Playback is the same engine as every other source: the row's permalink goes to
+  mpv, whose yt-dlp hook resolves it to SoundCloud's HLS stream (verified: real
+  titles and durations, 44100 Hz stereo, first audio in 1-2 s, full tracks).
+- Not every SoundCloud track can play. Licensed label uploads are served as DRM
+  (cbc-/ctr-encrypted-hls) and yt-dlp refuses them with "This video is DRM
+  protected"; measured on an artist's own verified upload versus a fan re-upload of
+  the same song. The search reply already carries the transcoding list, so such a
+  row is marked unplayable at parse time: it shows an arrow instead of a number and
+  opens its soundcloud.com page in the browser, so the queue can never take a track
+  that would stall it. The status line reports the split ("N tracks from SoundCloud
+  · M playable in-app") rather than promising audio it cannot deliver.
+- `--provider soundcloud` selects it on the command line, including
+  `--no-window --json` for scripts.
 * Sat Nov 21 2026 wegweg7979 <diode-crumble-0h@icloud.com> - 0.2.2-1
 - The spectrum analyser now follows audio the user can SEE. While the Apple DRM
   surface is open it fills the window, so the bars — and cava with them — were
