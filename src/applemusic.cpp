@@ -93,9 +93,13 @@ void AppleMusic::search(const QString &query)
     const QString trimmed = query.trimmed();
     if (trimmed.isEmpty())
         return;
+    // Supersede a running search instead of refusing the new one: typing another
+    // query must search, not report that the previous one is still running.
     if (m_reply) {
-        fail(tr("still working on: %1").arg(m_pendingQuery));
-        return;
+        m_reply->disconnect(this);
+        m_reply->abort();
+        m_reply->deleteLater();
+        m_reply = nullptr;
     }
     m_pendingQuery = trimmed;
     m_lastError.clear();
@@ -114,11 +118,16 @@ void AppleMusic::search(const QString &query)
     request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("huruwave/0.1 (+Qt)"));
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::NoLessSafeRedirectPolicy);
+    // Same 15 s ceiling the other two providers use: a hung connection must show
+    // up as a failure in the status line, not as a search that never returns.
+    request.setTransferTimeout(15000);
 
     m_reply = m_network.get(request);
     emit busyChanged();
-    connect(m_reply, &QNetworkReply::finished, this, [this] {
-        QNetworkReply *reply = m_reply;
+    QNetworkReply *const reply = m_reply;
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        if (reply != m_reply)
+            return;
         m_reply = nullptr;
         reply->deleteLater();
         emit busyChanged();

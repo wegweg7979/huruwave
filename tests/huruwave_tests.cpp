@@ -1,12 +1,16 @@
 #include <QtTest>
 
+#include <QDBusObjectPath>
 #include <QDir>
 #include <QFile>
 
 #include "applemusic.h"
 #include "applesession.h"
 #include "config.h"
+#include "mpris.h"
 #include "soundcloud.h"
+#include "startup.h"
+#include "state.h"
 #include "theme.h"
 #include "visualizer.h"
 #include "widevine.h"
@@ -35,6 +39,11 @@ private slots:
     void dropsGarbledCavaFrames();
     void findsTheWidevineCdm();
     void readsTheAppleSessionJar();
+    void readsThemesWithReadableSecondaryText();
+    void remembersStateAcrossRuns();
+    void parsesYtDlpRowsAndNoise();
+    void exposesThePlayerOverMpris();
+    void normalisesTheStartupProvider();
 };
 
 void HuruwaveTests::parsesOmarchyColors()
@@ -632,6 +641,182 @@ void HuruwaveTests::readsTheAppleSessionJar()
     QVERIFY(!missing.source);
     QVERIFY(!missing.isValid());
     QVERIFY(AppleSession::describe(missing).contains(QStringLiteral("no Apple cookie jar")));
+}
+
+void HuruwaveTests::readsThemesWithReadableSecondaryText()
+{
+    // The themes' own `muted` is a hairline colour and fails WCAG AA badly (21 of
+    // the 24 shipped themes do). The derived secondary is held to the ratio
+    // instead, and must still be dimmer than the foreground so it reads secondary.
+    struct Palette {
+        const char *name;
+        const char *foreground;
+        const char *background;
+        const char *muted;
+    };
+    const Palette palettes[] = {
+        {"tokyo-night", "#a9b1d6", "#13141c", "#414868"},
+        {"rose-pine", "#575279", "#ede7e1", "#cecacd"},
+        {"catppuccin-latte", "#4c4f69", "#e3e4e8", "#acb0be"},
+        {"matte-black", "#bebebe", "#0d0d0d", "#333333"},
+    };
+    for (const Palette &palette : palettes) {
+        const QString name = QString::fromLatin1(palette.name);
+        const QString foreground = QString::fromLatin1(palette.foreground);
+        const QString background = QString::fromLatin1(palette.background);
+        const QString muted = QString::fromLatin1(palette.muted);
+        const QString subtle = Theme::accessibleSecondary(foreground, background);
+
+        const double subtleRatio = Theme::contrastRatio(subtle, background);
+        QVERIFY2(subtleRatio >= 4.5,
+                 qPrintable(QStringLiteral("%1: %2 on %3 is only %4:1")
+                                .arg(name, subtle, background)
+                                .arg(subtleRatio)));
+        QVERIFY(Theme::contrastRatio(foreground, background) > subtleRatio);
+        // The proof that any of this was needed.
+        QVERIFY2(Theme::contrastRatio(muted, background) < 4.5, qPrintable(name));
+    }
+
+    // An unparseable colour never dims anything.
+    QCOMPARE(Theme::accessibleSecondary(QStringLiteral("nonsense"), QStringLiteral("#13141c")),
+             QStringLiteral("nonsense"));
+    // And the ratio itself is the WCAG one: black on white is the maximum.
+    QCOMPARE(qRound(Theme::contrastRatio(QStringLiteral("#000000"), QStringLiteral("#ffffff"))), 21);
+}
+
+void HuruwaveTests::remembersStateAcrossRuns()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("huruwave/state.json"));
+
+    {
+        State first(path);
+        QCOMPARE(first.volume(), 100);  // the defaults, on a first run
+        QCOMPARE(first.provider(), QStringLiteral("ytmusic"));
+        first.setVolume(42);
+        first.setProvider(QStringLiteral("soundcloud"));
+        first.setShuffle(true);
+        first.setRepeatMode(2);
+        first.setWindowWidth(1500);
+        first.setWindowHeight(900);
+        first.flush();
+    }
+    {
+        State second(path);
+        QCOMPARE(second.volume(), 42);
+        QCOMPARE(second.provider(), QStringLiteral("soundcloud"));
+        QVERIFY(second.shuffle());
+        QCOMPARE(second.repeatMode(), 2);
+        QCOMPARE(second.windowWidth(), 1500);
+        QCOMPARE(second.windowHeight(), 900);
+
+        // Out of range is clamped rather than adopted: a hand-edited file must not
+        // set a volume mpv refuses or a window too small for the layout to draw.
+        second.setVolume(1000);
+        QCOMPARE(second.volume(), State::kMaxVolume);
+        second.setWindowWidth(10);
+        QCOMPARE(second.windowWidth(), State::kMinWidth);
+        second.setWindowHeight(100000);
+        QCOMPARE(second.windowHeight(), State::kMaxHeight);
+        second.setRepeatMode(9);
+        QCOMPARE(second.repeatMode(), 2);
+        second.setProvider(QStringLiteral("tidal"));
+        QCOMPARE(second.provider(), QStringLiteral("ytmusic"));
+    }
+
+    // A corrupt document is not an error either: the defaults survive it.
+    QFile broken(path);
+    QVERIFY(broken.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    broken.write("{ not json");
+    broken.close();
+    State third(path);
+    QCOMPARE(third.volume(), 100);
+    QCOMPARE(third.windowWidth(), 1180);
+}
+
+void HuruwaveTests::parsesYtDlpRowsAndNoise()
+{
+    // The shape of `yt-dlp --flat-playlist --print "%(id)s\t%(title)s\t%(uploader,channel)s\t%(duration)s"`:
+    // two real entries, one with no uploader and no duration (yt-dlp prints `NA`
+    // for both), an entry with no id, and a line that is not a row at all -- the
+    // last one is the stderr text that used to be appended to this same buffer.
+    const QByteArray output =
+        "4CE29HLQSnk\tXtal\tAphex Twin\t293\n"
+        "abc123def45\tUntitled Sketch\tNA\tNA\n"
+        "NA\t\tNA\tNA\n"
+        "WARNING: unable to extract something\n"
+        "zzzzzzzzzzz\tLong Player\tSomeone\t3725\n";
+    const QVariantList rows = YtMusic::parseYtDlpOutput(output);
+    QCOMPARE(rows.size(), 3);
+    QCOMPARE(rows.at(0).toMap().value(QStringLiteral("title")).toString(), QStringLiteral("Xtal"));
+    QCOMPARE(rows.at(0).toMap().value(QStringLiteral("artist")).toString(), QStringLiteral("Aphex Twin"));
+    QCOMPARE(rows.at(0).toMap().value(QStringLiteral("duration")).toString(), QStringLiteral("4:53"));
+    QCOMPARE(rows.at(0).toMap().value(QStringLiteral("url")).toString(),
+             QStringLiteral("https://music.youtube.com/watch?v=4CE29HLQSnk"));
+
+    // `NA` is absence, not text: an empty artist, and no duration cell at all.
+    QCOMPARE(rows.at(1).toMap().value(QStringLiteral("artist")).toString(), QString());
+    QCOMPARE(rows.at(1).toMap().value(QStringLiteral("duration")).toString(), QString());
+
+    // Over an hour keeps the hour.
+    QCOMPARE(rows.at(2).toMap().value(QStringLiteral("duration")).toString(), QStringLiteral("1:02:05"));
+
+    QCOMPARE(YtMusic::formatDuration(QStringLiteral("NA")), QString());
+    QCOMPARE(YtMusic::formatDuration(QString()), QString());
+    QCOMPARE(YtMusic::formatDuration(QStringLiteral("0")), QString());
+    QCOMPARE(YtMusic::formatDuration(QStringLiteral(" 61 ")), QStringLiteral("1:01"));
+}
+
+void HuruwaveTests::exposesThePlayerOverMpris()
+{
+    // The key names ARE the interface: a typo shows up as a bar widget with a
+    // blank title, which is the kind of failure nobody reports.
+    const QVariantMap metadata = Mpris::buildMetadata(
+        QStringLiteral("Xtal"), QStringLiteral("Aphex Twin"), QStringLiteral("SAW 85-92"),
+        QStringLiteral("https://example.test/a.jpg"), 293.0,
+        QStringLiteral("https://music.youtube.com/watch?v=4CE29HLQSnk"));
+    QCOMPARE(metadata.value(QStringLiteral("xesam:title")).toString(), QStringLiteral("Xtal"));
+    QCOMPARE(metadata.value(QStringLiteral("xesam:artist")).toStringList(),
+             QStringList{QStringLiteral("Aphex Twin")});
+    QCOMPARE(metadata.value(QStringLiteral("xesam:album")).toString(), QStringLiteral("SAW 85-92"));
+    QCOMPARE(metadata.value(QStringLiteral("mpris:artUrl")).toString(),
+             QStringLiteral("https://example.test/a.jpg"));
+    QCOMPARE(metadata.value(QStringLiteral("mpris:length")).toLongLong(), 293000000LL);
+    // mpris:trackid has to be a D-Bus object path, not a string: a client that
+    // gets a string cannot match it and shows nothing.
+    QVERIFY(metadata.value(QStringLiteral("mpris:trackid")).canConvert<QDBusObjectPath>());
+
+    // Stable per URL, and a real path.
+    const QString path = Mpris::trackIdFor(QStringLiteral("https://example.test/x")).path();
+    QCOMPARE(path, Mpris::trackIdFor(QStringLiteral("https://example.test/x")).path());
+    QVERIFY(path.startsWith(QLatin1Char('/')));
+    // Nothing playing uses the spec's own "no track" id.
+    QCOMPARE(Mpris::trackIdFor(QString()).path(),
+             QStringLiteral("/org/mpris/MediaPlayer2/TrackList/NoTrack"));
+
+    // Missing fields are omitted rather than announced as empty strings.
+    const QVariantMap empty = Mpris::buildMetadata(QString(), QString(), QString(), QString(), 0, QString());
+    QVERIFY(!empty.contains(QStringLiteral("xesam:title")));
+    QVERIFY(!empty.contains(QStringLiteral("mpris:length")));
+
+    // The service name is what playerctl and the bar look for.
+    QCOMPARE(Mpris::defaultServiceName(), QStringLiteral("org.mpris.MediaPlayer2.huruwave"));
+}
+
+void HuruwaveTests::normalisesTheStartupProvider()
+{
+    // Only an explicit --provider overrides the provider remembered in state, so
+    // "nothing was asked for" must stay empty instead of becoming ytmusic.
+    Startup startup;
+    QCOMPARE(startup.provider(), QString());
+    startup.configure(QStringLiteral("q"), QString(), QString(), QString(), QString(), false, QString());
+    QCOMPARE(startup.provider(), QString());
+    startup.configure(QStringLiteral("q"), QStringLiteral("APPLE"), QString(), QString(), QString(), false, QString());
+    QCOMPARE(startup.provider(), QStringLiteral("apple"));
+    startup.configure(QStringLiteral("q"), QStringLiteral("tidal"), QString(), QString(), QString(), false, QString());
+    QCOMPARE(startup.provider(), QStringLiteral("ytmusic"));
+    QCOMPARE(startup.appleWebAvailable(), false);
 }
 
 QTEST_MAIN(HuruwaveTests)

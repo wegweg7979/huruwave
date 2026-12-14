@@ -5,3 +5,22 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 "$root/bin/build"
 QT_QPA_PLATFORM=offscreen ctest --test-dir "$root/build" --output-on-failure --no-tests=error "$@"
+
+# Then a smoke shot of the real window. The unit tests cover the parsers and the
+# pure helpers; they cannot cover the one failure that costs the most time, which
+# is the QML not loading at all (a QML error makes the app exit 1 immediately,
+# and it looks exactly like a crash). The header that had lost its status line was
+# the same class of bug: only visible by rendering the window.
+#
+# A private runtime dir, so this never touches the socket of a player the user is
+# already listening to.
+runtime="$(mktemp -d)"
+shotdir="$(mktemp -d)"
+trap 'rm -rf "$runtime" "$shotdir"' EXIT
+XDG_RUNTIME_DIR="$runtime" HURUWAVE_AO=null QT_QPA_PLATFORM=offscreen \
+  "$root/build/huruwave" --shot "$shotdir/smoke.png" --shot-delay 900
+test -s "$shotdir/smoke.png" || {
+  echo "bin/test: the window did not render — see the QML errors above" >&2
+  exit 1
+}
+echo "bin/test: the window rendered ($shotdir/smoke.png)"

@@ -1,5 +1,6 @@
 // huruwave — an Omarchy-native music player: YouTube Music, Apple Music catalog
-// lookups and the local library, in one window that follows the desktop theme.
+// lookups, SoundCloud and the local library, in one window that follows the
+// desktop theme.
 
 #include <QCommandLineOption>
 #include <QCommandLineParser>
@@ -11,15 +12,21 @@
 #include <QJsonObject>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
-#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QtQml/qqml.h>
 #include <QTimer>
+#include <QWindow>
 
 #include <functional>
 
 #include "applemusic.h"
 #include "applesession.h"
+#include "mpris.h"
 #include "player.h"
+#include "singleinstance.h"
 #include "soundcloud.h"
+#include "startup.h"
+#include "state.h"
 #include "theme.h"
 #include "visualizer.h"
 #include "widevine.h"
@@ -92,7 +99,7 @@ int runHeadless(Provider &provider, const std::function<void(Provider &)> &launc
         QCoreApplication::quit();
     });
 
-    // Ask once the event loop is running, so the reply has somewhere to land.
+    // Ask once the event loop is running, so the reply has somewhere to reply to.
     QTimer::singleShot(0, &provider, [&provider, &launch] { launch(provider); });
     QCoreApplication::exec();
     return exitCode;
@@ -129,7 +136,7 @@ int main(int argc, char *argv[])
         const QString flag = QStringLiteral("--widevine-path=%1").arg(widevine.path);
         QString flags = qEnvironmentVariable("QTWEBENGINE_CHROMIUM_FLAGS");
         // Append rather than overwrite: the variable is a documented user knob, and
-        // a user who set it (or who already passed widevine-path) wins.
+        // a user who set it (or who already passed widevine-path) takes it.
         if (!flags.contains(QStringLiteral("widevine-path"))) {
             if (!flags.isEmpty())
                 flags += QLatin1Char(' ');
@@ -186,6 +193,23 @@ int main(int argc, char *argv[])
     parser.addOption(appleWebOption);
     QCommandLineOption noWindowOption(QStringLiteral("no-window"),
                                       QStringLiteral("with --search: do not open the window"));
+    // --shot: render the real window offscreen to a PNG and exit. It exists so a
+    // layout can be checked without putting a window on somebody's screen -- the
+    // header that lost its status line was only ever visible by looking at it.
+    QCommandLineOption shotOption(QStringLiteral("shot"),
+                                  QStringLiteral("render the window to a PNG and exit "
+                                                 "(run it with QT_QPA_PLATFORM=offscreen)"),
+                                  QStringLiteral("file"));
+    QCommandLineOption shotSizeOption(QStringLiteral("shot-size"),
+                                      QStringLiteral("with --shot: WIDTHxHEIGHT (default 1180x720)"),
+                                      QStringLiteral("size"), QStringLiteral("1180x720"));
+    QCommandLineOption shotDelayOption(QStringLiteral("shot-delay"),
+                                       QStringLiteral("with --shot: wait this many ms before the grab "
+                                                      "so a --search can answer (default 1500)"),
+                                       QStringLiteral("ms"), QStringLiteral("1500"));
+    parser.addOption(shotOption);
+    parser.addOption(shotSizeOption);
+    parser.addOption(shotDelayOption);
     parser.addOption(searchOption);
     parser.addOption(providerOption);
     parser.addOption(jsonOption);
@@ -194,22 +218,15 @@ int main(int argc, char *argv[])
                                  QStringLiteral("a file or URL to play, or a URL to queue"));
     parser.process(app);
 
-    Theme theme;
     YtMusic provider;
     AppleMusic apple;
     SoundCloud soundcloud;
-    Player player;
-    Visualizer visualizer;
 
-    // The cookie source is decided once and given to BOTH the provider and the
-    // engine: mpv plays YouTube Music URLs itself (through yt-dlp), so it needs
-    // the same cookies the provider browses with.
+    // The cookie source is decided once. The providers resolve it themselves for
+    // their own HTTP calls; mpv is given the same one below, because it plays the
+    // YouTube Music URLs itself through yt-dlp.
     QString kind;
     const QString source = YtMusic::resolveCookieSource(&kind);
-    if (kind == QStringLiteral("file"))
-        player.setCookieSource(source, {});
-    else
-        player.setCookieSource({}, source);
 
     if (parser.isSet(cookiesStatusOption)) {
         const QString status = YtMusic::describeCookieSource(source, kind);
@@ -254,15 +271,21 @@ int main(int argc, char *argv[])
 
     const QString query = parser.value(searchOption).trimmed();
     const QString playlist = parser.value(playlistOption).trimmed();
-    const QString providerName = parser.value(providerOption).trimmed().toLower();
-    const bool appleWanted = providerName == QStringLiteral("apple");
-    const bool soundCloudWanted = providerName == QStringLiteral("soundcloud");
+    const QString providerName = Startup::normaliseProvider(parser.value(providerOption));
+    // Only an explicit --provider overrides the provider remembered in State; the
+    // option's own default ("ytmusic") must not.
+    const bool providerGiven = parser.isSet(providerOption);
     const bool asJson = parser.isSet(jsonOption);
+
+    // ---- headless: no Player, no window, no socket ------------------------
+    // These used to construct Player before returning, so a headless search started
+    // mpv and removed ${XDG_RUNTIME_DIR}/huruwave-mpv.sock -- the socket of the
+    // instance the user was actually listening in.
     if (!query.isEmpty() && parser.isSet(noWindowOption)) {
         const QString wanted = query;
-        if (soundCloudWanted)
+        if (providerName == QStringLiteral("soundcloud"))
             return runHeadless<SoundCloud>(soundcloud, [wanted](SoundCloud &p) { p.search(wanted); }, asJson);
-        return appleWanted
+        return providerName == QStringLiteral("apple")
                    ? runHeadless<AppleMusic>(apple, [wanted](AppleMusic &p) { p.search(wanted); }, asJson)
                    : runHeadless<YtMusic>(provider, [wanted](YtMusic &p) { p.search(wanted); }, asJson);
     }
@@ -273,7 +296,63 @@ int main(int argc, char *argv[])
         return runHeadless<YtMusic>(provider, [wanted](YtMusic &p) { p.loadPlaylist(wanted); }, asJson);
     }
 
+    // ---- one window, one engine -------------------------------------------
+    // A second launch is not merely untidy: Player::startEngine() removes and
+    // recreates the mpv socket on the way in, which pulls it out from under the
+    // instance the user is listening in. So a second launch asks the first to come
+    // forward and exits before anything is built.
+    SingleInstance instance;
+    if (!instance.listen()) {
+        qInfo("huruwave: already running — asked the window to come forward");
+        return 0;
+    }
+
+    Theme theme;
+    Player player;
+    Visualizer visualizer;
+    State state;
+    Startup startup;
+    Mpris mpris;
+
+    if (kind == QStringLiteral("file"))
+        player.setCookieSource(source, {});
+    else
+        player.setCookieSource({}, source);
+
+    // The volume the user left is set before the window draws, so the transport
+    // readout and mpv agree from the first frame.
+    player.setVolume(state.volume());
+
+    // `huruwave /path/to/file` (or a URL) plays straight away, which makes testing
+    // and desktop-file launching do the obvious thing. The window is told the URL
+    // too, so the now-playing panel reflects it.
+    const QStringList positional = parser.positionalArguments();
+    QString playable;
+    if (!positional.isEmpty()) {
+        const QString first = positional.first();
+        if (first.startsWith(QStringLiteral("http")))
+            playable = first;
+        else if (QFileInfo::exists(first))
+            playable = QUrl::fromLocalFile(QFileInfo(first).absoluteFilePath()).toString();
+    }
+
+    // The command line's decisions, handed to the window as one typed singleton
+    // instead of six context properties.
+    startup.configure(query, providerGiven ? providerName : QString(), playlist,
+                      playable,
+                      parser.value(appleWebOption).trimmed(),
+                      builtWithAppleWeb && widevine.isValid(),
+                      Widevine::describe(widevine));
+
     QQmlApplicationEngine engine;
+
+    // QML failures are otherwise silent in some environments (no console, no
+    // journal), and a window that does not load looks exactly like a crash.
+    QObject::connect(&engine, &QQmlApplicationEngine::warnings, &app,
+                     [](const QList<QQmlError> &warnings) {
+                         for (const QQmlError &warning : warnings)
+                             QTextStream(stderr) << "qml: " << warning.toString() << Qt::endl;
+                     });
 
 #ifdef HURUWAVE_APPLE_WEB
     // The surface's profile and its borrowed session, both before any view exists.
@@ -285,19 +364,19 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty(QStringLiteral("appleProfile"), appleProfile);
 #endif
 
-    engine.rootContext()->setContextProperty(QStringLiteral("theme"), &theme);
-    engine.rootContext()->setContextProperty(QStringLiteral("player"), &player);
-    engine.rootContext()->setContextProperty(QStringLiteral("ytmusic"), &provider);
-    engine.rootContext()->setContextProperty(QStringLiteral("apple"), &apple);
-    engine.rootContext()->setContextProperty(QStringLiteral("soundcloud"), &soundcloud);
-    engine.rootContext()->setContextProperty(QStringLiteral("visualizer"), &visualizer);
-    // What the window needs to know about the DRM surface: whether it exists here
-    // (build AND machine), and what it would use. QML only ever opens the surface
-    // when this is true, so an ordinary build keeps the external-browser path.
-    engine.rootContext()->setContextProperty(QStringLiteral("appleWebAvailable"),
-                                             builtWithAppleWeb && widevine.isValid());
-    engine.rootContext()->setContextProperty(QStringLiteral("appleWebCdm"),
-                                             Widevine::describe(widevine));
+    // Registered singletons, not context properties. A context property is
+    // invisible to qmllint and to the QML compiler: a typo in `Theme.muted`
+    // compiles, binds to undefined, and the pane that used it renders empty. qmllint
+    // reported 217 "unqualified access" warnings before this.
+    qmlRegisterSingletonInstance("huruwave", 1, 0, "Theme", &theme);
+    qmlRegisterSingletonInstance("huruwave", 1, 0, "Player", &player);
+    qmlRegisterSingletonInstance("huruwave", 1, 0, "YtMusic", &provider);
+    qmlRegisterSingletonInstance("huruwave", 1, 0, "AppleMusic", &apple);
+    qmlRegisterSingletonInstance("huruwave", 1, 0, "SoundCloud", &soundcloud);
+    qmlRegisterSingletonInstance("huruwave", 1, 0, "Visualizer", &visualizer);
+    qmlRegisterSingletonInstance("huruwave", 1, 0, "State", &state);
+    qmlRegisterSingletonInstance("huruwave", 1, 0, "Startup", &startup);
+    qmlRegisterSingletonInstance("huruwave", 1, 0, "Mpris", &mpris);
 
     // The analyser listens to the OUTPUT device, so it runs only while something
     // is playing: pausing keeps it alive (real silence is a flat line, which is
@@ -305,47 +384,63 @@ int main(int argc, char *argv[])
     // engine goes idle and with the app. A music player that keeps an FFT running
     // behind an idle window is just burning battery.
     //
-    // That decision lives in QML now, because mpv is no longer the only engine that
-    // can make sound — but the analyser only follows audio the user can SEE: the DRM
+    // That decision lives in QML, because mpv is no longer the only engine that can
+    // make sound — but the analyser only follows audio the user can SEE: the DRM
     // surface covers the whole window while it is open, so the bars (and cava with
     // them) have nothing to show then and Main.qml turns them off. See Main.qml's
     // `audioActive`.
-    // A search given on the command line is run by the window once it exists,
-    // which makes `huruwave --search 'boards of canada'` a usable demo.
-    engine.rootContext()->setContextProperty(QStringLiteral("initialQuery"), query);
-    engine.rootContext()->setContextProperty(
-        QStringLiteral("initialProvider"),
-        (appleWanted || soundCloudWanted) ? providerName : QStringLiteral("ytmusic"));
-    engine.rootContext()->setContextProperty(QStringLiteral("initialPlaylist"), playlist);
-    // --apple-web: the surface opens on this URL as soon as the window is up. It is
-    // what makes the DRM path testable from a shell (and what a desktop file would
-    // launch for "play the full track").
-    engine.rootContext()->setContextProperty(QStringLiteral("initialAppleWeb"),
-                                             parser.value(appleWebOption).trimmed());
 
-    // `huruwave /path/to/file` (or a URL) plays straight away, which makes
-    // testing and desktop-file launching do the obvious thing. The window is told
-    // the URL too, so the now-playing panel reflects it.
-    const QStringList positional = parser.positionalArguments();
-    QString playable;
-    if (!positional.isEmpty()) {
-        const QString first = positional.first();
-        if (first.startsWith(QStringLiteral("http")))
-            playable = first;
-        else if (QFileInfo::exists(first))
-            playable = QUrl::fromLocalFile(QFileInfo(first).absoluteFilePath()).toString();
-    }
     if (!playable.isEmpty())
         player.play(playable);
 
-    engine.rootContext()->setContextProperty(QStringLiteral("initialUrl"), playable);
+    // A second launch's request lands here, on whichever instance owns the name.
+    QObject::connect(&instance, &SingleInstance::raiseRequested, &engine, [&engine] {
+        for (QObject *root : engine.rootObjects()) {
+            if (auto *window = qobject_cast<QWindow *>(root)) {
+                window->show();
+                window->raise();
+                window->requestActivate();
+            }
+        }
+    });
+
+    // Whatever the window changed is on disk before the process goes away.
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &state, &State::flush);
 
     // Loaded through the QML module, not by a qrc:/ URL: the module's files are
     // compiled at build time, which is what keeps a stale per-user QML cache from
     // serving the previous build's UI (see the comment in CMakeLists.txt).
     engine.loadFromModule("huruwave", "Main");
-    if (engine.rootObjects().isEmpty())
+    if (engine.rootObjects().isEmpty()) {
+        QTextStream(stderr) << "error: the window failed to load (see the QML errors above)\n";
         return 1;
+    }
+
+    // --shot: the real window, rendered offscreen. Offscreen windows are never
+    // shown on a display, so this is safe to run while somebody is working.
+    const QString shotPath = parser.value(shotOption).trimmed();
+    if (!shotPath.isEmpty()) {
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        if (!window) {
+            QTextStream(stderr) << "error: --shot needs a window\n";
+            return 1;
+        }
+        const QStringList parts = parser.value(shotSizeOption).split(QLatin1Char('x'));
+        bool okWidth = false;
+        bool okHeight = false;
+        const int width = parts.value(0).toInt(&okWidth);
+        const int height = parts.value(1).toInt(&okHeight);
+        if (okWidth && okHeight && parts.size() == 2)
+            window->resize(width, height);
+        const int delay = qMax(0, parser.value(shotDelayOption).toInt());
+        QTimer::singleShot(delay, window, [window, shotPath, &app] {
+            const bool saved = window->grabWindow().save(shotPath);
+            QTextStream(saved ? stdout : stderr)
+                << (saved ? "" : "error: ") << (saved ? "wrote " : "could not write ") << shotPath
+                << " (" << window->width() << "x" << window->height() << ")\n";
+            app.quit();
+        });
+    }
 
     return app.exec();
 }

@@ -1,2 +1,7 @@
 build/
 *.user
+
+# Left behind by running the app with HOME pointing into the checkout (probes and
+# container runs): Qt writes .cache/fontconfig and .config/{mpv,pulse} on first use.
+.cache/
+.config/

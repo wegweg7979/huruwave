@@ -1,12 +1,13 @@
 import QtQuick
 import QtQuick.Layouts
+import huruwave
 
 // `?` shows every shortcut, the way the rest of the desktop does it. Clicking
 // anywhere closes it.
 Rectangle {
     id: overlay
 
-    color: "#e6" + theme.darkerBackground.substring(1)
+    color: "#e6" + Theme.darkerBackground.substring(1)
 
     MouseArea {
         anchors.fill: parent
@@ -15,13 +16,13 @@ Rectangle {
 
     ColumnLayout {
         anchors.centerIn: parent
-        width: Math.min(parent.width - 120, 520)
+        width: Math.min(parent.width - 120, 560)
         spacing: 14
 
         Text {
-            text: qsTr("SHORTCUTS")
-            color: theme.accent
-            font.family: theme.fontFamily
+            text: qsTr("KEYS")
+            color: Theme.accent
+            font.family: Theme.fontFamily
             font.pixelSize: 12
             font.letterSpacing: 3
             font.bold: true
@@ -32,9 +33,17 @@ Rectangle {
                 ["Space", qsTr("play / pause")],
                 ["←  →", qsTr("seek 5 seconds")],
                 ["Ctrl + ←  →", qsTr("previous / next track")],
+                ["↑  ↓", qsTr("move through the list")],
+                ["Enter", qsTr("play the selected row")],
                 ["Ctrl + L", qsTr("jump to the search box")],
+                ["M", qsTr("mute / unmute")],
+                ["+  -", qsTr("volume up / down")],
+                ["F", qsTr("the full track of an Apple preview, in-window")],
                 ["Click a list row", qsTr("play it, and load the list as the queue")],
+                ["Right-click a row", qsTr("play next, add to queue, its page")],
+                ["Middle-click the queue count", qsTr("empty the queue")],
                 ["Drop files", qsTr("queue local files")],
+                ["Esc", qsTr("close this, or the Apple panel")],
                 ["?", qsTr("this list")],
                 ["Ctrl + Q", qsTr("quit")]
             ]
@@ -44,18 +53,18 @@ Rectangle {
                 spacing: 20
 
                 Text {
-                    Layout.preferredWidth: 130
+                    Layout.preferredWidth: 190
                     text: modelData[0]
-                    color: theme.brightForeground
-                    font.family: theme.fontFamily
+                    color: Theme.brightForeground
+                    font.family: Theme.fontFamily
                     font.pixelSize: 12
                 }
 
                 Text {
                     Layout.fillWidth: true
                     text: modelData[1]
-                    color: theme.foreground
-                    font.family: theme.fontFamily
+                    color: Theme.foreground
+                    font.family: Theme.fontFamily
                     font.pixelSize: 12
                     elide: Text.ElideRight
                 }

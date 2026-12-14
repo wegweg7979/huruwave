@@ -2,6 +2,24 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+image="${HURUWAVE_BUILD_IMAGE:-ghcr.io/wegweg7979/hurunagus-hyprland:latest}"
+
+# This app SHIPS on an image that carries the Qt runtime but not the -devel
+# packages, so a plain `bin/build` on the host stops at configure time with
+# "Could not find a package configuration file provided by Qt6". Build in a
+# container of the same image instead -- mounted at the SAME path, so the build
+# directory stays valid whichever side ran last.
+if [ -z "${HURUWAVE_IN_CONTAINER:-}" ] && [ ! -e /usr/lib64/cmake/Qt6/Qt6Config.cmake ] \
+   && command -v podman >/dev/null 2>&1; then
+  echo "bin/build: no Qt6 development files on this host — building in $image"
+  exec podman run --rm --security-opt label=disable --userns=keep-id \
+    -e HURUWAVE_IN_CONTAINER=1 \
+    -e HURUWAVE_APPLE_WEB="${HURUWAVE_APPLE_WEB:-OFF}" \
+    -e HOME="${HOME}" \
+    -v "$root:$root" -w "$root" \
+    "$image" bash "$root/bin/build"
+fi
+
 # HURUWAVE_APPLE_WEB=ON adds the in-app Apple Music DRM surface, which needs
 # qt6-qtwebengine-devel — not installable on an immutable host, so build it in a
 # container of the image (or let the package do it: rpm/huruwave.spec passes ON).

@@ -28,11 +28,20 @@ bin/test         # the Qt Test binary, offscreen
 ./build/huruwave --apple-web 'https://music.apple.com/gb/album/...?i=...'  # full track, in-window
 ./build/huruwave ~/Music/track.flac                                 # play a local file
 ./build/huruwave https://music.youtube.com/watch?v=4CE29HLQSnk      # play a URL
+
+QT_QPA_PLATFORM=offscreen ./build/huruwave --shot /tmp/window.png   # render the window and exit
 ```
 
 `bin/build` writes into `build/`. On Hurunagus it is already installed from its own
 COPR (`wegweg7979/huruwave`) and cava ships in the image, so there is nothing to
 build there — just run `huruwave`.
+
+`bin/build` also builds in a container when the host has no Qt6 development files
+(the image ships the runtime, not the `-devel` packages): it runs the same script
+inside `ghcr.io/wegweg7979/hurunagus-hyprland:latest` and mounts the checkout at the
+same path, so the build directory stays valid either way. `bin/test` runs the unit
+tests and then renders the window offscreen — a QML error makes the app exit 1
+silently, and that smoke render is what catches it.
 
 ## Shortcuts
 
@@ -41,12 +50,21 @@ build there — just run `huruwave`.
 | `Space` | play / pause |
 | `←` `→` | seek 5 seconds |
 | `Ctrl` + `←` `→` | previous / next track |
+| `↑` `↓` | move through the list |
+| `Enter` | play the selected row |
 | `Ctrl` + `L` | jump to the search box |
+| `M` | mute / unmute |
+| `+` `-` | volume up / down |
 | Click a row | play it, and load that list as the queue |
+| Right-click a row | play next, add to the queue, open its page |
+| Middle-click the queue count | empty the queue |
 | `F` | the full track of an Apple preview, in-window (needs the DRM surface) |
 | Drop files | queue local files |
 | `?` | the shortcut list |
 | `Ctrl` + `Q` | quit |
+
+Which catalog the search box talks to is picked in the sidebar (`SEARCH IN`), and
+the same rail says whether the app found a usable YouTube Music session.
 
 
 Album art shown in the screenshot comes from Apple's catalog artwork
@@ -64,6 +82,33 @@ resolving the permalink. **Not every track plays**: licensed label uploads are
 served as DRM (`cbc-encrypted-hls`) and yt-dlp refuses them, so such a row carries
 no play URL, shows ↗ instead of a number, and opens the track's soundcloud.com page
 in your browser. The status line says how many of the results are playable in-app.
+
+## The desktop's own controls (MPRIS)
+
+huruwave publishes `org.mpris.MediaPlayer2.huruwave` on the session bus, so
+everything that speaks the one standard media interface can see and drive it:
+`playerctl`, the media keys, and the Omarchy bar's media module (which lists players
+through playerctl). Playing, pausing, next/previous, `SetPosition`, volume, shuffle,
+repeat and `OpenUri` all land on the same functions the window's own buttons call,
+and the title/artist/album/artwork/position it reports come from the entry that is
+actually loaded.
+
+The interface is only published when there is a session bus; a box without one loses
+nothing else.
+
+## What it remembers
+
+Volume, the catalog the search box points at, shuffle, repeat and the window's size
+are kept in `~/.local/state/huruwave/state.json` (one JSON document, rewritten
+debounced). `~/.config/huruwave/config.toml` stays read-only on purpose: it holds
+`cookies_from`, which is credential-adjacent, and nothing there is ever written.
+
+A second launch (the desktop entry, a file manager, `huruwave <url>`) does not open a
+second window and does not disturb the first: it asks the running instance to come
+forward and exits. Without that, the second instance would remove
+`${XDG_RUNTIME_DIR}/huruwave-mpv.sock` out from under the player you are listening
+to. The headless paths (`--search`, `--playlist`, `--cookies-status`) never start mpv
+at all.
 
 ## License
 

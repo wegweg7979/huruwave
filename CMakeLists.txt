@@ -11,8 +11,9 @@ endif()
 
 # Network is for artwork/catalog HTTP calls. Deliberately NOT Qt Multimedia:
 # playback goes through mpv, so linking it would add a build dependency (and on
-# Fedora a -devel package) for nothing.
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Test)
+# Fedora a -devel package) for nothing. DBus is MPRIS, which is how the desktop's
+# own media widget and the media keys find the player at all.
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Test DBus)
 
 # Everything but main.cpp is compiled into a static library so the tests can
 # link the same code the app runs.
@@ -21,7 +22,7 @@ list(REMOVE_ITEM huruwave_sources ${CMAKE_SOURCE_DIR}/src/main.cpp)
 add_library(huruwave_core STATIC ${huruwave_sources})
 target_include_directories(huruwave_core PUBLIC src)
 target_link_libraries(huruwave_core PUBLIC
-  Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Network)
+  Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Network Qt6::DBus)
 target_compile_options(huruwave_core PUBLIC -Wall -Wextra)
 
 # The QML is compiled at BUILD time (qt_add_qml_module → qmlcachegen) instead of at

@@ -1,26 +1,33 @@
 import QtQuick
 import QtQuick.Layouts
+import huruwave
 
-// The left rail: what to browse. Deliberately words, not icons -- Omarchy's own
-// apps label things and keep the typography doing the work.
+// The left rail: what to browse, and which catalog the search box talks to.
+// Deliberately words, not icons -- Omarchy's own apps label things and keep the
+// typography doing the work.
 Rectangle {
     id: sidebar
 
     signal searchRequested()
+    signal providerSelected(string name)
     signal playlistRequested(string id, string title)
     signal queueRequested()
 
-    color: theme.darkBackground
+    // Which pane is live, driven from the window so the rail can never disagree
+    // with what the list is showing. It used to keep its own index, which meant a
+    // queue opened from the transport bar left SEARCH highlighted.
+    property string activeView: "search"
+    property string activeProvider: "ytmusic"
+
+    color: Theme.darkBackground
 
     Rectangle {
         anchors.right: parent.right
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         width: 1
-        color: theme.selection
+        color: Theme.selection
     }
-
-    property int activeIndex: 0
 
     ColumnLayout {
         anchors.fill: parent
@@ -40,14 +47,14 @@ Rectangle {
                 width: 8
                 height: 8
                 radius: 4
-                color: player.playing ? theme.accent : theme.muted
+                color: Player.playing ? Theme.accent : Theme.muted
                 Behavior on color { ColorAnimation { duration: 200 } }
             }
 
             Text {
                 text: "HURUWAVE"
-                color: theme.brightForeground
-                font.family: theme.fontFamily
+                color: Theme.brightForeground
+                font.family: Theme.fontFamily
                 font.pixelSize: 14
                 font.letterSpacing: 4
                 font.bold: true
@@ -57,39 +64,68 @@ Rectangle {
         SidebarItem {
             Layout.fillWidth: true
             label: qsTr("SEARCH")
-            active: sidebar.activeIndex === 0
-            onActivated: { sidebar.activeIndex = 0; sidebar.searchRequested() }
+            active: sidebar.activeView === "search"
+            onActivated: sidebar.searchRequested()
         }
         SidebarItem {
             Layout.fillWidth: true
             label: qsTr("YOUR LIKES")
-            active: sidebar.activeIndex === 1
-            onActivated: {
-                sidebar.activeIndex = 1
-                sidebar.playlistRequested("LM", qsTr("Your Likes"))
-            }
+            active: sidebar.activeView === "playlist"
+            onActivated: sidebar.playlistRequested("LM", qsTr("Liked Music"))
         }
         SidebarItem {
             Layout.fillWidth: true
             label: qsTr("WATCH LATER")
-            active: sidebar.activeIndex === 2
-            onActivated: {
-                sidebar.activeIndex = 2
-                sidebar.playlistRequested("WL", qsTr("Watch Later"))
-            }
+            active: false
+            onActivated: sidebar.playlistRequested("WL", qsTr("Watch Later"))
         }
         SidebarItem {
             Layout.fillWidth: true
             label: qsTr("QUEUE")
-            active: sidebar.activeIndex === 3
-            onActivated: { sidebar.activeIndex = 3; sidebar.queueRequested() }
+            active: sidebar.activeView === "queue"
+            onActivated: sidebar.queueRequested()
+        }
+
+        // The catalog the search box is pointed at. It lives in the rail rather
+        // than in the header because the header has to hold a text field: three
+        // more words beside it is what made that row overflow in the first place.
+        Item { Layout.preferredHeight: 22 }
+
+        Text {
+            Layout.leftMargin: 22
+            Layout.bottomMargin: 8
+            text: qsTr("SEARCH IN")
+            color: Theme.subtle
+            font.family: Theme.fontFamily
+            font.pixelSize: 10
+            font.letterSpacing: 2
+        }
+
+        SidebarItem {
+            Layout.fillWidth: true
+            label: qsTr("YT MUSIC")
+            active: sidebar.activeProvider === "ytmusic"
+            onActivated: sidebar.providerSelected("ytmusic")
+        }
+        SidebarItem {
+            Layout.fillWidth: true
+            label: qsTr("APPLE MUSIC")
+            active: sidebar.activeProvider === "apple"
+            onActivated: sidebar.providerSelected("apple")
+        }
+        SidebarItem {
+            Layout.fillWidth: true
+            label: qsTr("SOUNDCLOUD")
+            active: sidebar.activeProvider === "soundcloud"
+            onActivated: sidebar.providerSelected("soundcloud")
         }
 
         Item { Layout.fillHeight: true }
 
         // Where the account comes from. If the cookie source is empty the app is
         // browsing anonymously, and saying so is better than showing an empty
-        // playlist with no explanation.
+        // playlist with no explanation. The colour comes from a bool, not from
+        // searching this string for "signed in": that broke on translation.
         Text {
             Layout.leftMargin: 20
             Layout.rightMargin: 20
@@ -100,9 +136,9 @@ Rectangle {
             // cookies file that exists is not a signed-in session: this machine's
             // export held only visitor cookies, every `SID` dropped, so saying
             // "signed in" here is what made a broken account look fine.
-            text: ytmusic.cookieStatus
-            color: ytmusic.cookieStatus.indexOf(qsTr("signed in")) === 0 ? theme.muted : theme.yellow
-            font.family: theme.fontFamily
+            text: YtMusic.cookieStatus
+            color: YtMusic.cookieOk ? Theme.subtle : Theme.yellow
+            font.family: Theme.fontFamily
             font.pixelSize: 10
             lineHeight: 1.35
         }
@@ -120,7 +156,7 @@ Rectangle {
 
         Rectangle {
             anchors.fill: parent
-            color: hover.hovered ? theme.selection : "transparent"
+            color: hover.hovered ? Theme.selection : "transparent"
 
             // The active row is marked by a 2px accent bar, the way Omarchy marks
             // the focused item, rather than by a filled block.
@@ -129,7 +165,7 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 width: 2
                 height: parent.height - 12
-                color: item.active ? theme.accent : "transparent"
+                color: item.active ? Theme.accent : "transparent"
             }
         }
 
@@ -138,8 +174,8 @@ Rectangle {
             anchors.leftMargin: 22
             anchors.verticalCenter: parent.verticalCenter
             text: item.label
-            color: item.active ? theme.accent : theme.foreground
-            font.family: theme.fontFamily
+            color: item.active ? Theme.accent : Theme.foreground
+            font.family: Theme.fontFamily
             font.pixelSize: 12
             font.letterSpacing: 2
         }

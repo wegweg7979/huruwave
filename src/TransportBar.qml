@@ -1,10 +1,13 @@
 import QtQuick
 import QtQuick.Layouts
+import huruwave
 
-// The transport: what cliamp puts on its bottom line, as a bar.
+// The transport.
 //
-// State arrives as properties and leaves as signals, because this file cannot
-// see Main.qml's ids -- each QML file is its own scope.
+// State arrives as properties and leaves as signals, because this file cannot see
+// Main.qml's ids -- each QML file is its own scope. Every control here has a
+// 34-40 px hit area: the glyph is the label, not the target (a 14 px play
+// triangle was the whole click target before, and `?` was 8 px wide).
 Rectangle {
     id: bar
 
@@ -17,9 +20,10 @@ Rectangle {
     signal shuffleToggled()
     signal repeatCycled()
     signal queueRequested()
+    signal clearQueueRequested()
     signal helpRequested()
 
-    color: theme.darkBackground
+    color: Theme.darkBackground
 
     function formatTime(seconds) {
         if (!seconds || seconds < 0 || !isFinite(seconds))
@@ -46,21 +50,21 @@ Rectangle {
 
         Rectangle {
             anchors.fill: parent
-            color: theme.selection
+            color: Theme.selection
         }
 
         Rectangle {
-            width: parent.width * (player.duration > 0 ? Math.min(1, player.position / player.duration) : 0)
+            width: parent.width * (Player.duration > 0 ? Math.min(1, Player.position / Player.duration) : 0)
             height: parent.height
-            color: theme.accent
+            color: Theme.accent
         }
 
         HoverHandler { cursorShape: Qt.PointingHandCursor }
 
         TapHandler {
             onTapped: (event) => {
-                if (player.duration > 0)
-                    player.seekAbsolute((event.position.x / progressArea.width) * player.duration)
+                if (Player.duration > 0)
+                    Player.seekAbsolute((event.position.x / progressArea.width) * Player.duration)
             }
         }
     }
@@ -75,9 +79,9 @@ Rectangle {
         Text {
             Layout.preferredWidth: 96
             Layout.alignment: Qt.AlignVCenter
-            text: bar.formatTime(player.position) + " / " + bar.formatTime(player.duration)
-            color: theme.muted
-            font.family: theme.fontFamily
+            text: bar.formatTime(Player.position) + " / " + bar.formatTime(Player.duration)
+            color: Theme.subtle
+            font.family: Theme.fontFamily
             font.pixelSize: 11
         }
 
@@ -85,45 +89,35 @@ Rectangle {
 
         Row {
             Layout.alignment: Qt.AlignVCenter
-            spacing: 24
+            spacing: 2
 
-            Text {
-                text: "⏮"
-                color: theme.foreground
-                font.family: theme.fontFamily
-                font.pixelSize: 18
-                HoverHandler { cursorShape: Qt.PointingHandCursor }
-                TapHandler { onTapped: bar.previousRequested() }
+            TransportButton {
+                glyph: "⏮"
+                onActivated: bar.previousRequested()
             }
 
-            Text {
-                text: player.playing && !player.paused ? "⏸" : "▶"
-                color: theme.accent
-                font.family: theme.fontFamily
-                font.pixelSize: 22
-                HoverHandler { cursorShape: Qt.PointingHandCursor }
-                TapHandler { onTapped: player.togglePause() }
+            TransportButton {
+                glyph: Player.playing && !Player.paused ? "⏸" : "▶"
+                accent: true
+                glyphSize: 20
+                onActivated: Player.togglePause()
             }
 
-            Text {
-                text: "⏭"
-                color: theme.foreground
-                font.family: theme.fontFamily
-                font.pixelSize: 18
-                HoverHandler { cursorShape: Qt.PointingHandCursor }
-                TapHandler { onTapped: bar.nextRequested() }
+            TransportButton {
+                glyph: "⏭"
+                onActivated: bar.nextRequested()
             }
         }
 
         Item { Layout.fillWidth: true }
 
         RowLayout {
-            spacing: 16
+            spacing: 14
 
             Text {
                 text: bar.shuffle ? "SHUF" : "shuf"
-                color: bar.shuffle ? theme.accent : theme.muted
-                font.family: theme.fontFamily
+                color: bar.shuffle ? Theme.accent : Theme.subtle
+                font.family: Theme.fontFamily
                 font.pixelSize: 11
                 font.letterSpacing: 1
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
@@ -132,47 +126,145 @@ Rectangle {
 
             Text {
                 text: ["rep-off", "rep-all", "rep-one"][bar.repeatMode]
-                color: bar.repeatMode > 0 ? theme.accent : theme.muted
-                font.family: theme.fontFamily
+                color: bar.repeatMode > 0 ? Theme.accent : Theme.subtle
+                font.family: Theme.fontFamily
                 font.pixelSize: 11
                 font.letterSpacing: 1
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
                 TapHandler { onTapped: bar.repeatCycled() }
             }
 
-            Text {
-                text: "vol " + player.volume
-                color: player.volume > 0 ? theme.muted : theme.red
-                font.family: theme.fontFamily
-                font.pixelSize: 11
-                HoverHandler { cursorShape: Qt.PointingHandCursor }
-                TapHandler { onTapped: player.setVolumeFromQml(player.volume > 0 ? 0 : 100) }
+            // Volume: a real slider, not just a number you can click. Drag, click
+            // or scroll; the number on the right mutes.
+            RowLayout {
+                spacing: 6
 
-                // Scroll to nudge the volume, like a bar widget.
-                WheelHandler {
-                    onWheel: (event) => {
-                        player.setVolumeFromQml(player.volume + (event.angleDelta.y > 0 ? 5 : -5))
+                Text {
+                    text: "vol"
+                    color: Theme.subtle
+                    font.family: Theme.fontFamily
+                    font.pixelSize: 11
+                }
+
+                Item {
+                    id: volumeSlider
+                    Layout.preferredWidth: 72
+                    Layout.preferredHeight: 22
+
+                    readonly property real ratio: Math.min(1, Math.max(0, Player.volume / 130))
+
+                    function setFromSceneX(sceneX) {
+                        const local = volumeSlider.mapFromItem(null, sceneX, 0)
+                        Player.setVolumeFromQml(Math.round(Math.max(0, Math.min(1, local.x / volumeSlider.width)) * 130))
                     }
+
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width
+                        height: 2
+                        color: Theme.selection
+                    }
+
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width * volumeSlider.ratio
+                        height: 2
+                        color: Player.volume > 0 ? Theme.accent : Theme.muted
+                    }
+
+                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+
+                    TapHandler {
+                        onTapped: (event) => volumeSlider.setFromSceneX(event.scenePosition.x)
+                    }
+
+                    DragHandler {
+                        target: null
+                        onActiveChanged: {
+                            if (active)
+                                volumeSlider.setFromSceneX(centroid.scenePosition.x)
+                        }
+                        onCentroidChanged: {
+                            if (active)
+                                volumeSlider.setFromSceneX(centroid.scenePosition.x)
+                        }
+                    }
+
+                    WheelHandler {
+                        onWheel: (event) => Player.setVolumeFromQml(Player.volume + (event.angleDelta.y > 0 ? 5 : -5))
+                    }
+                }
+
+                Text {
+                    text: Player.volume
+                    color: Player.volume > 0 ? Theme.subtle : Theme.red
+                    font.family: Theme.fontFamily
+                    font.pixelSize: 11
+                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                    TapHandler { onTapped: Player.setVolumeFromQml(Player.volume > 0 ? 0 : 100) }
                 }
             }
 
             Text {
                 text: "queue " + bar.queueCount
-                color: theme.muted
-                font.family: theme.fontFamily
+                color: Theme.subtle
+                font.family: Theme.fontFamily
                 font.pixelSize: 11
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
-                TapHandler { onTapped: bar.queueRequested() }
+                TapHandler {
+                    acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+                    onTapped: (event) => {
+                        // Middle click empties the queue, which is the one operation
+                        // that needs a confirmation-free shortcut.
+                        if (event.button === Qt.MiddleButton)
+                            bar.clearQueueRequested()
+                        else
+                            bar.queueRequested()
+                    }
+                }
+                // Scroll to empty it? No: a scroll on a label that also navigates
+                // is how a queue gets wiped by accident.
             }
 
             Text {
                 text: "?"
-                color: theme.muted
-                font.family: theme.fontFamily
-                font.pixelSize: 13
+                color: Theme.subtle
+                font.family: Theme.fontFamily
+                font.pixelSize: 14
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
                 TapHandler { onTapped: bar.helpRequested() }
             }
         }
+    }
+
+    // One transport control: a fixed hit area with a glyph centred in it, and a
+    // hover block so the target is visible before it is clicked.
+    component TransportButton: Item {
+        id: button
+
+        property string glyph: ""
+        property bool accent: false
+        property int glyphSize: 16
+        signal activated()
+
+        implicitWidth: 34
+        implicitHeight: 34
+
+        Rectangle {
+            anchors.fill: parent
+            radius: Theme.radius
+            color: hover.hovered ? Theme.selection : "transparent"
+        }
+
+        Text {
+            anchors.centerIn: parent
+            text: button.glyph
+            color: button.accent ? Theme.accent : Theme.foreground
+            font.family: Theme.fontFamily
+            font.pixelSize: button.glyphSize
+        }
+
+        HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
+        TapHandler { onTapped: button.activated() }
     }
 }

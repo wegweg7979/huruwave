@@ -30,12 +30,21 @@ class YtMusic : public QObject {
     Q_PROPERTY(QString cookieKind READ cookieKind NOTIFY cookieSourceChanged)
     // What the cookie source can actually do, not merely which one was found.
     Q_PROPERTY(QString cookieStatus READ cookieStatus NOTIFY cookieSourceChanged)
+    // True when the source will actually send credentials: a cookies file with a
+    // real session, or a browser store yt-dlp can read. QML used to decide this
+    // by searching its own translated status string for "signed in", which is the
+    // kind of test that breaks the day somebody translates the app.
+    Q_PROPERTY(bool cookieOk READ cookieOk NOTIFY cookieSourceChanged)
 
 public:
     explicit YtMusic(QObject *parent = nullptr, const QString &binary = {});
     ~YtMusic() override;
 
-    bool busy() const { return m_ytdlp.state() != QProcess::NotRunning || m_searchReply != nullptr; }
+    bool busy() const
+    {
+        return m_ytdlp.state() != QProcess::NotRunning || m_searchReply != nullptr
+               || m_credentialsReply != nullptr;
+    }
     QString lastError() const { return m_lastError; }
 
     // What the resolved cookie source can actually do. A cookies file that
@@ -48,6 +57,7 @@ public:
     QString cookieSource() const { return m_cookieSource; }
     QString cookieKind() const { return m_cookieKind; }
     QString cookieStatus() const { return describeCookieSource(m_cookieSource, m_cookieKind); }
+    bool cookieOk() const;
 
     // Order of preference, and why:
     //   1. this app's own config, because it is an explicit choice;
@@ -61,6 +71,15 @@ public:
     // Parses a WEB_REMIX search response. Static and pure so it can be tested
     // against a saved payload with no network.
     static QVariantList parseSearchResponse(const QByteArray &json);
+
+    // Parses what yt-dlp's --print template wrote. Static and pure, and it takes
+    // STDOUT only: the two channels used to be appended to one buffer, so a
+    // warning that happened to contain a tab became a track row.
+    static QVariantList parseYtDlpOutput(const QByteArray &stdoutText);
+
+    // Raw yt-dlp seconds (or "NA") -> "m:ss" / "h:mm:ss", and "" when yt-dlp had
+    // no duration to give. QML never sees the string "NA".
+    static QString formatDuration(const QString &rawSeconds);
 
     Q_INVOKABLE void search(const QString &query);
     Q_INVOKABLE void loadPlaylist(const QString &playlistId);
@@ -84,8 +103,12 @@ private:
     QString m_binary;
     QProcess m_ytdlp;
     QByteArray m_ytdlpOutput;
+    // yt-dlp's stderr, kept apart from the parse buffer. It is only read for the
+    // failure message.
+    QByteArray m_ytdlpErrors;
     QNetworkAccessManager m_network;
     QNetworkReply *m_searchReply = nullptr;
+    QNetworkReply *m_credentialsReply = nullptr;
     QString m_credentialsKey;
     QString m_clientVersion;
     QString m_pendingQuery;

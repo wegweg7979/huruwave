@@ -1,0 +1,86 @@
+#pragma once
+
+#include <QJsonObject>
+#include <QObject>
+#include <QString>
+#include <QTimer>
+
+// What the app remembers between runs: volume, which catalog the search box
+// points at, shuffle/repeat, and the window's size.
+//
+// One whole JSON document under ~/.local/state/huruwave/state.json, rewritten
+// on change (debounced), which is the shape every app in this family uses. It is
+// deliberately NOT the settings file: ~/.config/huruwave/config.toml holds
+// credential-adjacent values and stays read-only (see config.h).
+//
+// The document <-> fields mapping is static and pure so the round trip can be
+// tested against a temporary directory with no window and no desktop.
+class State : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(int volume READ volume WRITE setVolume NOTIFY volumeChanged)
+    Q_PROPERTY(QString provider READ provider WRITE setProvider NOTIFY providerChanged)
+    Q_PROPERTY(bool shuffle READ shuffle WRITE setShuffle NOTIFY shuffleChanged)
+    Q_PROPERTY(int repeatMode READ repeatMode WRITE setRepeatMode NOTIFY repeatModeChanged)
+    Q_PROPERTY(int windowWidth READ windowWidth WRITE setWindowWidth NOTIFY windowWidthChanged)
+    Q_PROPERTY(int windowHeight READ windowHeight WRITE setWindowHeight NOTIFY windowHeightChanged)
+
+public:
+    // The path is injectable so the tests never touch the user's own state.
+    explicit State(const QString &path = {}, QObject *parent = nullptr);
+
+    static QString defaultPath();
+    // The bounds the values are clamped to on load: a hand-edited file must not
+    // be able to open a window smaller than the layout can draw or set a volume
+    // mpv refuses.
+    static constexpr int kMinVolume = 0;
+    static constexpr int kMaxVolume = 130;
+    static constexpr int kMinWidth = 1140;
+    static constexpr int kMaxWidth = 8000;
+    static constexpr int kMinHeight = 560;
+    static constexpr int kMaxHeight = 4000;
+
+    int volume() const { return m_volume; }
+    QString provider() const { return m_provider; }
+    bool shuffle() const { return m_shuffle; }
+    int repeatMode() const { return m_repeatMode; }
+    int windowWidth() const { return m_windowWidth; }
+    int windowHeight() const { return m_windowHeight; }
+
+    void setVolume(int volume);
+    void setProvider(const QString &provider);
+    void setShuffle(bool shuffle);
+    void setRepeatMode(int mode);
+    void setWindowWidth(int width);
+    void setWindowHeight(int height);
+
+    // Writes the current values now, skipping the debounce (tests, and the
+    // aboutToQuit path in main.cpp).
+    void flush();
+    // Reads the document into the fields. Missing or malformed values keep the
+    // defaults rather than failing: a corrupt state file must not stop playback.
+    void load();
+
+    static QJsonObject toJson(int volume, const QString &provider, bool shuffle, int repeatMode,
+                              int width, int height);
+
+signals:
+    void volumeChanged();
+    void providerChanged();
+    void shuffleChanged();
+    void repeatModeChanged();
+    void windowWidthChanged();
+    void windowHeightChanged();
+
+private:
+    void scheduleSave();
+    bool writeNow() const;
+
+    QString m_path;
+    QTimer m_save;
+    int m_volume = 100;
+    QString m_provider = QStringLiteral("ytmusic");
+    bool m_shuffle = false;
+    int m_repeatMode = 0;
+    int m_windowWidth = 1180;
+    int m_windowHeight = 720;
+};

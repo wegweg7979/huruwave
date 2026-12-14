@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import QtWebEngine
+import huruwave
 
 // Full-track Apple Music, inside the window.
 //
@@ -15,9 +16,9 @@ import QtWebEngine
 // session the user's own browser already has — the same per-user borrowing the
 // YouTube Music side does with yt-dlp cookies.
 //
-// It is only ever created when C++ says the build can do it (QtWebEngine present
-// AND a CDM found), so an ordinary build keeps the external-browser behaviour
-// instead of showing a page that cannot play.
+// It is only ever created when the app knows it can work (the WebEngine build flag
+// is set and a keyring-backed CDM was found), so a build without them keeps the
+// browser hand-off instead of showing a surface that cannot play.
 Item {
     id: root
 
@@ -32,7 +33,7 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        color: theme.darkerBackground
+        color: Theme.darkerBackground
     }
 
     ColumnLayout {
@@ -44,13 +45,13 @@ Item {
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 56
-            color: theme.darkBackground
+            color: Theme.darkBackground
 
             Rectangle {
                 anchors.bottom: parent.bottom
                 width: parent.width
                 height: 1
-                color: theme.selection
+                color: Theme.selection
             }
 
             RowLayout {
@@ -61,8 +62,8 @@ Item {
 
                 Text {
                     text: qsTr("APPLE MUSIC")
-                    color: theme.brightForeground
-                    font.family: theme.fontFamily
+                    color: Theme.brightForeground
+                    font.family: Theme.fontFamily
                     font.pixelSize: 13
                     font.letterSpacing: 3
                     font.bold: true
@@ -71,16 +72,16 @@ Item {
                 Text {
                     Layout.fillWidth: true
                     text: root.heading
-                    color: theme.muted
-                    font.family: theme.fontFamily
+                    color: Theme.subtle
+                    font.family: Theme.fontFamily
                     font.pixelSize: 12
                     elide: Text.ElideRight
                 }
 
                 Text {
                     text: qsTr("OPEN IN BROWSER")
-                    color: theme.muted
-                    font.family: theme.fontFamily
+                    color: Theme.subtle
+                    font.family: Theme.fontFamily
                     font.pixelSize: 11
                     font.letterSpacing: 1
                     HoverHandler { cursorShape: Qt.PointingHandCursor }
@@ -89,8 +90,8 @@ Item {
 
                 Text {
                     text: qsTr("CLOSE")
-                    color: theme.accent
-                    font.family: theme.fontFamily
+                    color: Theme.accent
+                    font.family: Theme.fontFamily
                     font.pixelSize: 11
                     font.letterSpacing: 1
                     HoverHandler { cursorShape: Qt.PointingHandCursor }

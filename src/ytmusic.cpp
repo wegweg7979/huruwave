@@ -71,22 +71,13 @@ QString textOfColumn(const QJsonObject &renderer, int index)
     return text.trimmed();
 }
 
-// yt-dlp reports a duration as raw seconds, while YouTube Music's inner API gives
-// "3:41" and the rest of the UI shows m:ss. Normalising here keeps every row in
-// the same shape -- the playlist view was showing "1673" where search showed
-// "27:53".
-QString formatSeconds(const QString &raw)
+// yt-dlp prints `NA` for a field it does not have -- an uploader it cannot name,
+// a live stream with no duration. That is absence, not text: a row showing "NA"
+// under a title reads as a bug in the app.
+QString fieldOrEmpty(const QString &raw)
 {
-    bool ok = false;
-    const qint64 seconds = raw.trimmed().toLongLong(&ok);
-    if (!ok || seconds <= 0)
-        return raw.trimmed();
-    if (seconds >= 3600)
-        return QStringLiteral("%1:%2:%3")
-            .arg(seconds / 3600)
-            .arg((seconds / 60) % 60, 2, 10, QLatin1Char('0'))
-            .arg(seconds % 60, 2, 10, QLatin1Char('0'));
-    return QStringLiteral("%1:%2").arg(seconds / 60).arg(seconds % 60, 2, 10, QLatin1Char('0'));
+    const QString trimmed = raw.trimmed();
+    return trimmed == QStringLiteral("NA") ? QString() : trimmed;
 }
 
 // The subtitle column is human text: "Song • Artist • 3:41 • 1.2M plays", in
@@ -162,41 +153,30 @@ YtMusic::YtMusic(QObject *parent, const QString &binary)
         m_ytdlpOutput.append(m_ytdlp.readAllStandardOutput());
     });
     connect(&m_ytdlp, &QProcess::readyReadStandardError, this, [this] {
-        m_ytdlpOutput.append(m_ytdlp.readAllStandardError());
+        // Kept apart from m_ytdlpOutput: a warning is not a track row.
+        m_ytdlpErrors.append(m_ytdlp.readAllStandardError());
     });
     connect(&m_ytdlp, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this](int code, QProcess::ExitStatus) {
-                const QString output = QString::fromUtf8(m_ytdlpOutput);
+                // STDOUT carries the rows; STDERR only ever says why it failed.
+                const QByteArray stdoutText = m_ytdlpOutput;
+                const QString errors = QString::fromUtf8(m_ytdlpErrors).trimmed();
+                m_ytdlpOutput.clear();
+                m_ytdlpErrors.clear();
                 emit busyChanged();
                 if (code != 0) {
-                    fail(tr("%1 failed: %2").arg(m_currentRequest, output.trimmed().right(400)));
+                    fail(tr("%1 failed: %2")
+                             .arg(m_currentRequest,
+                                  errors.isEmpty() ? tr("no message from yt-dlp")
+                                                   : errors.right(400)));
+                    m_currentRequest.clear();
                     return;
                 }
-                QVariantList tracks;
-                const auto lines = output.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
-                for (const QString &line : lines) {
-                    const auto fields = line.split(QLatin1Char('\t'));
-                    if (fields.size() < 2)
-                        continue;
-                    const QString id = fields.at(0).trimmed();
-                    if (id.isEmpty() || id == QStringLiteral("NA"))
-                        continue;  // browse entries have no id until resolved
-                    QVariantMap track;
-                    track.insert(QStringLiteral("id"), id);
-                    track.insert(QStringLiteral("title"), fields.at(1).trimmed());
-                    track.insert(QStringLiteral("artist"), fields.size() > 2 ? fields.at(2).trimmed() : QString());
-                    track.insert(QStringLiteral("duration"),
-                                 formatSeconds(fields.size() > 3 ? fields.at(3) : QString()));
-                    track.insert(QStringLiteral("thumbnail"),
-                                 QStringLiteral("https://i.ytimg.com/vi/%1/mqdefault.jpg").arg(id));
-                    track.insert(QStringLiteral("url"), QStringLiteral("https://music.youtube.com/watch?v=") + id);
-                    tracks.append(track);
-                }
+                const QVariantList tracks = parseYtDlpOutput(stdoutText);
                 if (tracks.isEmpty())
                     fail(tr("%1 returned nothing").arg(m_currentRequest));
                 else
                     emit tracksReady(tracks);
-                m_ytdlpOutput.clear();
                 m_currentRequest.clear();
             });
 
@@ -353,6 +333,21 @@ QString YtMusic::describeCookieSource(const QString &source, const QString &kind
         .arg(cookies).arg(sessions);
 }
 
+bool YtMusic::cookieOk() const
+{
+    // The same answer --cookies-status exits 0 on: a browser store is taken at
+    // its word (only yt-dlp can see inside it), a cookies file has to carry a
+    // real session, and nothing else counts as signed in.
+    if (m_cookieSource.isEmpty())
+        return false;
+    if (m_cookieKind == QStringLiteral("browser"))
+        return true;
+    int cookies = 0;
+    int sessions = 0;
+    countCookieFile(m_cookieSource, &cookies, &sessions);
+    return sessions > 0;
+}
+
 void YtMusic::fail(const QString &message)
 {
     m_lastError = message;
@@ -387,8 +382,19 @@ void YtMusic::fetchCredentials()
     request.setRawHeader("Cookie", kConsentCookie);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::NoLessSafeRedirectPolicy);
-    QNetworkReply *reply = m_network.get(request);
+    // A stalled connection must not leave the search box saying "searching…"
+    // forever: SoundCloud has had a transfer timeout all along, this did not.
+    request.setTransferTimeout(15000);
+    // Two searches in quick succession used to start two credential fetches,
+    // whose replies both called performSearch() with whichever query came last.
+    if (m_credentialsReply)
+        m_credentialsReply->abort();
+    m_credentialsReply = m_network.get(request);
+    QNetworkReply *const reply = m_credentialsReply;
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        if (reply != m_credentialsReply)
+            return;
+        m_credentialsReply = nullptr;
         reply->deleteLater();
         if (reply->error() != QNetworkReply::NoError) {
             emit busyChanged();
@@ -442,9 +448,19 @@ void YtMusic::performSearch(const QString &query)
     request.setRawHeader("Accept-Language", "en-US,en;q=0.9");
     request.setRawHeader("Cookie", kConsentCookie);
 
+    request.setTransferTimeout(15000);
+    // Supersede, don't stack: a second Enter replaces the first reply, and the
+    // superseded reply's handler must not clear the new pointer on its way out.
+    if (m_searchReply) {
+        m_searchReply->disconnect(this);
+        m_searchReply->abort();
+        m_searchReply->deleteLater();
+    }
     m_searchReply = m_network.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
-    connect(m_searchReply, &QNetworkReply::finished, this, [this] {
-        QNetworkReply *reply = m_searchReply;
+    QNetworkReply *const reply = m_searchReply;
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        if (reply != m_searchReply)
+            return;
         m_searchReply = nullptr;
         reply->deleteLater();
         emit busyChanged();
@@ -466,6 +482,54 @@ QVariantList YtMusic::parseSearchResponse(const QByteArray &json)
     QVariantList tracks;
     collectSongs(root, &tracks);
     return tracks;
+}
+
+QVariantList YtMusic::parseYtDlpOutput(const QByteArray &stdoutText)
+{
+    QVariantList tracks;
+    const QString output = QString::fromUtf8(stdoutText);
+    for (const QString &line : output.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+        const QStringList fields = line.split(QLatin1Char('\t'));
+        if (fields.size() < 2)
+            continue;
+        const QString id = fields.at(0).trimmed();
+        if (id.isEmpty() || id == QStringLiteral("NA"))
+            continue;  // browse entries have no id until resolved
+        const QString title = fieldOrEmpty(fields.at(1));
+        if (title.isEmpty())
+            continue;
+        QVariantMap track;
+        track.insert(QStringLiteral("id"), id);
+        track.insert(QStringLiteral("title"), title);
+        track.insert(QStringLiteral("artist"),
+                     fields.size() > 2 ? fieldOrEmpty(fields.at(2)) : QString());
+        track.insert(QStringLiteral("duration"),
+                     formatDuration(fields.size() > 3 ? fields.at(3) : QString()));
+        track.insert(QStringLiteral("thumbnail"),
+                     QStringLiteral("https://i.ytimg.com/vi/%1/mqdefault.jpg").arg(id));
+        track.insert(QStringLiteral("url"), QStringLiteral("https://music.youtube.com/watch?v=") + id);
+        tracks.append(track);
+    }
+    return tracks;
+}
+
+QString YtMusic::formatDuration(const QString &rawSeconds)
+{
+    // yt-dlp reports raw seconds; the YouTube Music API gives "3:41" and the UI
+    // shows m:ss, so normalising here keeps every row in the same shape (the
+    // playlist view once showed "1673" where search showed "27:53").
+    bool ok = false;
+    const qint64 seconds = rawSeconds.trimmed().toLongLong(&ok);
+    // Not a number ("NA", empty, a live stream): no duration, rather than the
+    // string "NA" reaching a text label.
+    if (!ok || seconds <= 0)
+        return {};
+    if (seconds >= 3600)
+        return QStringLiteral("%1:%2:%3")
+            .arg(seconds / 3600)
+            .arg((seconds / 60) % 60, 2, 10, QLatin1Char('0'))
+            .arg(seconds % 60, 2, 10, QLatin1Char('0'));
+    return QStringLiteral("%1:%2").arg(seconds / 60).arg(seconds % 60, 2, 10, QLatin1Char('0'));
 }
 
 QStringList YtMusic::cookieArguments() const

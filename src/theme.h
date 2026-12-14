@@ -14,20 +14,19 @@ class Theme : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString name READ name NOTIFY changed)
     Q_PROPERTY(QString accent READ accent NOTIFY changed)
-    Q_PROPERTY(QString background READ background NOTIFY changed)
     Q_PROPERTY(QString darkBackground READ darkBackground NOTIFY changed)
     Q_PROPERTY(QString darkerBackground READ darkerBackground NOTIFY changed)
-    Q_PROPERTY(QString lighterBackground READ lighterBackground NOTIFY changed)
     Q_PROPERTY(QString foreground READ foreground NOTIFY changed)
     Q_PROPERTY(QString brightForeground READ brightForeground NOTIFY changed)
+    // For hairlines and fills, never for text: across the shipped Omarchy themes
+    // it lands around 2:1 against the background, which is invisible as type.
     Q_PROPERTY(QString muted READ muted NOTIFY changed)
+    // The dimmest colour that is still READABLE as text -- WCAG AA against the
+    // theme's own background. This is what every secondary label uses.
+    Q_PROPERTY(QString subtle READ subtle NOTIFY changed)
     Q_PROPERTY(QString selection READ selection NOTIFY changed)
     Q_PROPERTY(QString red READ red NOTIFY changed)
     Q_PROPERTY(QString yellow READ yellow NOTIFY changed)
-    Q_PROPERTY(QString green READ green NOTIFY changed)
-    Q_PROPERTY(QString cyan READ cyan NOTIFY changed)
-    Q_PROPERTY(QString blue READ blue NOTIFY changed)
-    Q_PROPERTY(QString magenta READ magenta NOTIFY changed)
     Q_PROPERTY(int radius READ radius NOTIFY changed)
     Q_PROPERTY(QString fontFamily READ fontFamily NOTIFY changed)
 
@@ -39,25 +38,29 @@ public:
 
     QString name() const { return m_name; }
     QString accent() const { return m_accent; }
-    QString background() const { return m_background; }
     QString darkBackground() const { return m_darkBackground; }
     QString darkerBackground() const { return m_darkerBackground; }
-    QString lighterBackground() const { return m_lighterBackground; }
     QString foreground() const { return m_foreground; }
     QString brightForeground() const { return m_brightForeground; }
     QString muted() const { return m_muted; }
+    QString subtle() const { return m_subtle; }
     QString selection() const { return m_selection; }
     QString red() const { return m_red; }
     QString yellow() const { return m_yellow; }
-    QString green() const { return m_green; }
-    QString cyan() const { return m_cyan; }
-    QString blue() const { return m_blue; }
-    QString magenta() const { return m_magenta; }
     int radius() const { return m_radius; }
     QString fontFamily() const { return m_fontFamily; }
 
     // Parses Omarchy's colors.toml. Static and path-based for testability.
     static QHash<QString, QString> readColors(const QString &path);
+
+    // The dimmest blend of `foreground` towards `background` that still clears
+    // WCAG AA (4.5:1) for body text. The fallback is the full foreground, so a
+    // theme whose own contrast is already marginal stays as readable as it was.
+    static QString accessibleSecondary(const QString &foreground, const QString &background);
+
+    // WCAG relative-luminance contrast, 1.0 .. 21.0. Public so the test binary
+    // can hold the themes to the ratio the panel promised.
+    static double contrastRatio(const QString &first, const QString &second);
 
 signals:
     void changed();
@@ -71,20 +74,15 @@ private:
     QString m_stateDirectory;
     QString m_name = QStringLiteral("omarchy");
     QString m_accent = QStringLiteral("#7aa2f7");
-    QString m_background = QStringLiteral("#1a1b26");
     QString m_darkBackground = QStringLiteral("#13141c");
     QString m_darkerBackground = QStringLiteral("#0e0e14");
-    QString m_lighterBackground = QStringLiteral("#24283b");
     QString m_foreground = QStringLiteral("#a9b1d6");
     QString m_brightForeground = QStringLiteral("#c0caf5");
     QString m_muted = QStringLiteral("#414868");
+    QString m_subtle = QStringLiteral("#7f87a8");
     QString m_selection = QStringLiteral("#292e42");
     QString m_red = QStringLiteral("#f7768e");
     QString m_yellow = QStringLiteral("#e0af68");
-    QString m_green = QStringLiteral("#9ece6a");
-    QString m_cyan = QStringLiteral("#449dab");
-    QString m_blue = QStringLiteral("#7aa2f7");
-    QString m_magenta = QStringLiteral("#ad8ee6");
     QString m_fontFamily = QStringLiteral("JetBrainsMono Nerd Font");
     int m_radius = 0;
 
@@ -92,5 +90,4 @@ private:
     QTimer m_debounce;
     QString m_hyprctl;
     QProcess m_roundingProcess;
-    QTimer m_roundingPoll;
 };
