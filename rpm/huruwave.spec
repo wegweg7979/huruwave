@@ -14,7 +14,7 @@
 %global debug_package %{nil}
 
 Name:           huruwave
-Version:        0.4.0
+Version:        0.4.1
 Release:        1%{?dist}
 Summary:        An Omarchy-native music player: YouTube Music, Apple Music, SoundCloud and local files
 
@@ -143,6 +143,19 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/huruwave.desktop
 %{_datadir}/applications/huruwave.desktop
 
 %changelog
+* Mon Dec 15 2026 wegweg7979 <diode-crumble-0h@icloud.com> - 0.4.1-1
+- The visualizer's window goes full screen with F11 (and with the compositor's own
+  fullscreen key — the window watches the property, so either route is stored), and
+  it REMEMBERS: `milkdropFullscreen` in ~/.local/share/../state.json is written from
+  the window's real visibility, and closing writes nothing, so `Esc` out of a
+  full-screen session does not silently reopen it windowed. `Esc` leaves full screen
+  first and closes on the second press, because a full-screen window whose only exit
+  is the compositor is a trap.
+- HURUWAVE_PROJECTM_DATA points projectM's data directory (presets/ and fonts/)
+  somewhere other than /usr/share/projectM. It exists because the app links
+  libprojectM at startup, so on an image that does not carry the package the feature
+  cannot be tried at all — this is how it was run against a privately extracted copy
+  before the image shipped it. The installed path stays the default.
 * Mon Dec 15 2026 wegweg7979 <diode-crumble-0h@icloud.com> - 0.4.0-1
 - The player has a Milkdrop visualizer, in a window of its own. `V` in the player
   or the `viz` control in the transport bar opens it; in that window `N`/`P` step
