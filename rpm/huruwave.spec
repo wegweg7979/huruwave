@@ -14,7 +14,7 @@
 %global debug_package %{nil}
 
 Name:           huruwave
-Version:        0.4.1
+Version:        0.4.2
 Release:        1%{?dist}
 Summary:        An Omarchy-native music player: YouTube Music, Apple Music, SoundCloud and local files
 
@@ -143,6 +143,18 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/huruwave.desktop
 %{_datadir}/applications/huruwave.desktop
 
 %changelog
+* Mon Dec 15 2026 wegweg7979 <diode-crumble-0h@icloud.com> - 0.4.2-1
+- The visuals did not follow the window: a resize left projectM drawing at the size
+  it was built with, so the presets stayed their original size in the corner (or
+  overflowed a shrinking window) however big the window got — which also made the
+  new F11 full screen look broken, since that is nothing but a resize. projectM's
+  renderer owns its render targets and one window size; `createFramebufferObject` is
+  the hook Qt gives for a resize, and `projectM_resetGL` is projectM's own resize
+  path (it stores the new size and rebuilds the renderer).
+- Verified as an A/B with one harness and a pre-fix worktree, both at 420x300 then
+  900x620: before, the rendered content stayed 649x409 through both (measured as the
+  bounding box of non-black pixels in an X capture); after, it becomes 899x619 —
+  the new window size.
 * Mon Dec 15 2026 wegweg7979 <diode-crumble-0h@icloud.com> - 0.4.1-1
 - The visualizer's window goes full screen with F11 (and with the compositor's own
   fullscreen key — the window watches the property, so either route is stored), and
