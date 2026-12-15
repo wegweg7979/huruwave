@@ -22,6 +22,10 @@ Rectangle {
     signal queueRequested()
     signal clearQueueRequested()
     signal helpRequested()
+    // The Milkdrop window. A text control like the other secondary actions
+    // (shuf/rep/queue/?), so the bar keeps one visual weight.
+    signal visualizerRequested()
+    property bool visualizerOpen: false
 
     color: Theme.darkBackground
 
@@ -224,6 +228,18 @@ Rectangle {
                 }
                 // Scroll to empty it? No: a scroll on a label that also navigates
                 // is how a queue gets wiped by accident.
+            }
+
+            // The visualizer, next to the other secondary controls. Accent while
+            // its window is open, so the bar says what is on screen.
+            Text {
+                text: "viz"
+                color: bar.visualizerOpen ? Theme.accent : Theme.subtle
+                font.family: Theme.fontFamily
+                font.pixelSize: 11
+                font.letterSpacing: 1
+                HoverHandler { cursorShape: Qt.PointingHandCursor }
+                TapHandler { onTapped: bar.visualizerRequested() }
             }
 
             Text {

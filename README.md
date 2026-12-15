@@ -26,6 +26,7 @@ bin/test         # the Qt Test binary, offscreen
 ./build/huruwave --cookies-status                                   # is the session real?
 ./build/huruwave --widevine-status                                  # can it play full Apple tracks?
 ./build/huruwave --apple-web 'https://music.apple.com/gb/album/...?i=...'  # full track, in-window
+./build/huruwave --milkdrop                                          # open the visualizer window
 ./build/huruwave ~/Music/track.flac                                 # play a local file
 ./build/huruwave https://music.youtube.com/watch?v=4CE29HLQSnk      # play a URL
 
@@ -59,6 +60,7 @@ silently, and that smoke render is what catches it.
 | Right-click a row | play next, add to the queue, open its page |
 | Middle-click the queue count | empty the queue |
 | `F` | the full track of an Apple preview, in-window (needs the DRM surface) |
+| `V` | the Milkdrop visualizer, in its own window |
 | Drop files | queue local files |
 | `?` | the shortcut list |
 | `Ctrl` + `Q` | quit |
@@ -69,6 +71,30 @@ the same rail says whether the app found a usable YouTube Music session.
 
 Album art shown in the screenshot comes from Apple's catalog artwork
 (`is1-ssl.mzstatic.com`), the same URLs the search results use.
+
+## Milkdrop (the visualizer window)
+
+`V`, or `viz` in the transport bar, opens a second window that runs Milkdrop
+presets through [projectM], reacting to what is playing. In that window:
+
+| Key | Action |
+|---|---|
+| `N` / `P` | next / previous preset |
+| Click | next preset |
+| `Space` | play / pause |
+| `Esc` | close the window |
+
+The audio comes from the output device, not from mpv: `parec` records the default
+sink's `.monitor` — the same source cava reads for the panel bars — so the presets
+follow whatever the machine is making sound with, which includes the Apple DRM
+surface. The capture runs only while the window is open.
+
+It is built with Fedora's `libprojectM` (3.1.x, the pre-4.0 C++ API) and named
+`HURUWAVE_MILKDROP`, ON in the package. A plain `bin/build` also needs
+`libprojectM-devel`; without it, build with `-DHURUWAVE_MILKDROP=OFF` and the app
+runs exactly as before, minus the visualizer.
+
+[projectM]: https://github.com/projectM-visualizer/projectm
 
 ## SoundCloud
 

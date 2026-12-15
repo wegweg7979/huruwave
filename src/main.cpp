@@ -21,6 +21,8 @@
 
 #include "applemusic.h"
 #include "applesession.h"
+#include "milkdrop.h"
+#include "milkdropitem.h"
 #include "mpris.h"
 #include "player.h"
 #include "singleinstance.h"
@@ -191,6 +193,13 @@ int main(int argc, char *argv[])
                        "track, album or playlist URL)"),
         QStringLiteral("url"));
     parser.addOption(appleWebOption);
+    // --milkdrop: open the visualizer window at startup. It exists because the
+    // visualizer is a SECOND window, and a second window cannot be exercised by
+    // --shot (which renders the main one): this is the flag that lets it be
+    // rendered and inspected without a key press.
+    QCommandLineOption milkdropOption(QStringLiteral("milkdrop"),
+                                      QStringLiteral("open the Milkdrop visualizer window at startup"));
+    parser.addOption(milkdropOption);
     QCommandLineOption noWindowOption(QStringLiteral("no-window"),
                                       QStringLiteral("with --search: do not open the window"));
     // --shot: render the real window offscreen to a PNG and exit. It exists so a
@@ -310,6 +319,7 @@ int main(int argc, char *argv[])
     Theme theme;
     Player player;
     Visualizer visualizer;
+    Milkdrop milkdrop;
     State state;
     Startup startup;
     Mpris mpris;
@@ -374,6 +384,10 @@ int main(int argc, char *argv[])
     qmlRegisterSingletonInstance("huruwave", 1, 0, "AppleMusic", &apple);
     qmlRegisterSingletonInstance("huruwave", 1, 0, "SoundCloud", &soundcloud);
     qmlRegisterSingletonInstance("huruwave", 1, 0, "Visualizer", &visualizer);
+    qmlRegisterSingletonInstance("huruwave", 1, 0, "Milkdrop", &milkdrop);
+    // The visualizer surface is a QML item, not a widget: the window decides
+    // where it goes, and the same item can become a pane later.
+    qmlRegisterType<MilkdropItem>("huruwave", 1, 0, "MilkdropItem");
     qmlRegisterSingletonInstance("huruwave", 1, 0, "State", &state);
     qmlRegisterSingletonInstance("huruwave", 1, 0, "Startup", &startup);
     qmlRegisterSingletonInstance("huruwave", 1, 0, "Mpris", &mpris);
@@ -392,6 +406,17 @@ int main(int argc, char *argv[])
 
     if (!playable.isEmpty())
         player.play(playable);
+
+    // --milkdrop opens the visualizer before the event loop starts, so the window
+    // exists on the first frame. Refused with the reason on stdout when the build
+    // or the machine cannot draw it, rather than opening an empty black window.
+    if (parser.isSet(milkdropOption)) {
+        if (milkdrop.available()) {
+            milkdrop.setOpen(true);
+        } else {
+            QTextStream(stdout) << "milkdrop: " << milkdrop.status() << Qt::endl;
+        }
+    }
 
     // A second launch's request lands here, on whichever instance owns the name.
     QObject::connect(&instance, &SingleInstance::raiseRequested, &engine, [&engine] {

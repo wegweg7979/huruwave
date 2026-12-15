@@ -2,7 +2,6 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-image="${HURUWAVE_BUILD_IMAGE:-ghcr.io/wegweg7979/hurunagus-hyprland:latest}"
 
 # This app SHIPS on an image that carries the Qt runtime but not the -devel
 # packages, so a plain `bin/build` on the host stops at configure time with
@@ -11,18 +10,24 @@ image="${HURUWAVE_BUILD_IMAGE:-ghcr.io/wegweg7979/hurunagus-hyprland:latest}"
 # directory stays valid whichever side ran last.
 if [ -z "${HURUWAVE_IN_CONTAINER:-}" ] && [ ! -e /usr/lib64/cmake/Qt6/Qt6Config.cmake ] \
    && command -v podman >/dev/null 2>&1; then
+  image="$("$root/bin/build-image")"
   echo "bin/build: no Qt6 development files on this host — building in $image"
   exec podman run --rm --security-opt label=disable --userns=keep-id \
     -e HURUWAVE_IN_CONTAINER=1 \
     -e HURUWAVE_APPLE_WEB="${HURUWAVE_APPLE_WEB:-OFF}" \
+    -e HURUWAVE_MILKDROP="${HURUWAVE_MILKDROP:-ON}" \
     -e HOME="${HOME}" \
     -v "$root:$root" -w "$root" \
     "$image" bash "$root/bin/build"
 fi
 
+# HURUWAVE_MILKDROP=ON is the default: the visualizer is part of the app now, and
+# a build that silently dropped it would look identical to one where it is broken.
+# Turn it off with HURUWAVE_MILKDROP=OFF on a machine that cannot get libprojectM.
 # HURUWAVE_APPLE_WEB=ON adds the in-app Apple Music DRM surface, which needs
-# qt6-qtwebengine-devel — not installable on an immutable host, so build it in a
-# container of the image (or let the package do it: rpm/huruwave.spec passes ON).
+# qt6-qtwebengine-devel — far too large for the derived build image, so that one is
+# still built by hand (or by the package: rpm/huruwave.spec passes ON).
 cmake -S "$root" -B "$root/build" -DCMAKE_BUILD_TYPE=Release \
-  -DHURUWAVE_APPLE_WEB="${HURUWAVE_APPLE_WEB:-OFF}" >/dev/null
+  -DHURUWAVE_APPLE_WEB="${HURUWAVE_APPLE_WEB:-OFF}" \
+  -DHURUWAVE_MILKDROP="${HURUWAVE_MILKDROP:-ON}" >/dev/null
 cmake --build "$root/build" -j"$(nproc)"

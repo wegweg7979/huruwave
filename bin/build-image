@@ -1,0 +1,36 @@
+#!/bin/bash
+# The container this repo builds and tests in, printed on stdout.
+#
+# It is derived from the runtime image the app ships on (which has the Qt runtime
+# but no -devel packages) by adding the one build dependency the visualizer needs
+# and the runtime image lacks. podman caches it, so the extra dnf install happens
+# once; nothing is written to the host.
+#
+# HURUWAVE_BUILD_IMAGE      overrides the base image.
+# HURUWAVE_MILKDROP=OFF     uses the base image as-is (no libprojectM-devel).
+set -euo pipefail
+
+base="${HURUWAVE_BUILD_IMAGE:-ghcr.io/wegweg7979/hurunagus-hyprland:latest}"
+derived="${HURUWAVE_BUILD_IMAGE_DERIVED:-localhost/huruwave-build:latest}"
+
+if [ "${HURUWAVE_MILKDROP:-ON}" != "ON" ]; then
+  echo "$base"
+  exit 0
+fi
+
+if ! podman image exists "$derived" \
+   || ! podman run --rm "$derived" test -e /usr/include/libprojectM/projectM.hpp; then
+  # A base image that already carries the headers needs no derived one.
+  if podman run --rm "$base" test -e /usr/include/libprojectM/projectM.hpp; then
+    echo "$base"
+    exit 0
+  fi
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  printf 'FROM %s\nRUN dnf install -y --setopt=install_weak_deps=False libprojectM-devel && dnf clean all\n' \
+    "$base" > "$tmp/Containerfile"
+  echo "bin/build-image: deriving $derived (the runtime image has no libprojectM-devel)" >&2
+  podman build -q -t "$derived" -f "$tmp/Containerfile" "$tmp" >/dev/null
+fi
+
+echo "$derived"

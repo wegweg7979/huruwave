@@ -45,7 +45,8 @@ set(huruwave_qml_files
   PulseWave.qml
   TransportBar.qml
   HelpOverlay.qml
-  AppleWeb.qml)
+  AppleWeb.qml
+  MilkdropWindow.qml)
 set(huruwave_qml_sources "")
 foreach(qml IN LISTS huruwave_qml_files)
   # Flat aliases: the files sit at the module root, so Main.qml's relative
@@ -80,6 +81,22 @@ qt_add_qml_module(huruwave
 #
 # The CDM itself is never built in, linked or installed: the app only looks for the
 # copy the user's own browser downloaded (see src/widevine.cpp).
+# Milkdrop, in its own window. libprojectM renders with raw OpenGL into the
+# bound framebuffer, so the item is a QQuickFramebufferObject and the Fedora
+# package is the whole dependency (libprojectM + its preset set).
+#
+# ON by default where the devel package is present, because this ships in the
+# image: a build that silently lacks the visualizer looks identical to one where
+# it is broken. The spec states it explicitly and carries the BuildRequires.
+option(HURUWAVE_MILKDROP
+       "Build the Milkdrop visualizer window (needs libprojectM-devel)" OFF)
+if(HURUWAVE_MILKDROP)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(PROJECTM REQUIRED IMPORTED_TARGET libprojectM>=3.1)
+  target_link_libraries(huruwave_core PUBLIC PkgConfig::PROJECTM)
+  target_compile_definitions(huruwave_core PUBLIC HURUWAVE_MILKDROP=1)
+endif()
+
 option(HURUWAVE_APPLE_WEB
        "Build the in-app Apple Music DRM surface (needs qt6-qtwebengine-devel)" OFF)
 if(HURUWAVE_APPLE_WEB)

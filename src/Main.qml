@@ -840,6 +840,7 @@ ApplicationWindow {
         shuffle: window.shuffle
         repeatMode: window.repeatMode
         queueCount: queue.count
+        visualizerOpen: Milkdrop.open
 
         onPreviousRequested: window.advance(-1)
         onNextRequested: window.advance(1)
@@ -851,6 +852,7 @@ ApplicationWindow {
         }
         onClearQueueRequested: window.clearQueue()
         onHelpRequested: help.visible = !help.visible
+        onVisualizerRequested: window.toggleMilkdrop()
     }
 
     HelpOverlay {
@@ -874,6 +876,25 @@ ApplicationWindow {
         }
     }
 
+    // The visualizer's own window. Declared here so it follows the app's lifetime
+    // and the current track; `visible` follows Milkdrop.open, so a window that is
+    // never opened costs no GL context and no audio capture.
+    MilkdropWindow {
+        id: milkdropWindow
+        trackTitle: window.currentTrack ? window.currentTrack.title : ""
+        trackArtist: window.currentTrack ? window.currentTrack.artist : ""
+    }
+
+    // Opening it is one gate: a box without projectM (or without the preset set)
+    // gets the reason in the status line instead of an empty black window.
+    function toggleMilkdrop() {
+        if (!Milkdrop.available) {
+            window.statusLine = Milkdrop.status
+            return
+        }
+        Milkdrop.toggle()
+    }
+
     // ---- keys ---------------------------------------------------------------
     // Every plain-key shortcut is switched off while the DRM surface is up: the
     // panel is a web page with a sign-in form, and an application-wide Space or F
@@ -886,6 +907,14 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+L"; context: Qt.ApplicationShortcut; enabled: !window.appleWebOpen; onActivated: searchField.forceActiveFocus() }
     Shortcut { sequence: "Ctrl+Q"; context: Qt.ApplicationShortcut; onActivated: Qt.quit() }
     Shortcut { sequence: "?"; context: Qt.ApplicationShortcut; onActivated: help.visible = !help.visible }
+    // V: the Milkdrop window (the transport has the same control, so the feature
+    // is discoverable without reading the key list).
+    Shortcut {
+        sequence: "V"
+        context: Qt.ApplicationShortcut
+        enabled: !window.appleWebOpen
+        onActivated: window.toggleMilkdrop()
+    }
 
     // Walking the list. Guarded on the search field, which owns Return while the
     // caret is in it (searching must not also play a row).

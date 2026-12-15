@@ -39,6 +39,7 @@ Rectangle {
                 ["M", qsTr("mute / unmute")],
                 ["+  -", qsTr("volume up / down")],
                 ["F", qsTr("the full track of an Apple preview, in-window")],
+                ["V", qsTr("the Milkdrop visualizer, in its own window")],
                 ["Click a list row", qsTr("play it, and load the list as the queue")],
                 ["Right-click a row", qsTr("play next, add to queue, its page")],
                 ["Middle-click the queue count", qsTr("empty the queue")],

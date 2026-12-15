@@ -3,10 +3,12 @@
 #include <QDBusObjectPath>
 #include <QDir>
 #include <QFile>
+#include <QTemporaryDir>
 
 #include "applemusic.h"
 #include "applesession.h"
 #include "config.h"
+#include "milkdrop.h"
 #include "mpris.h"
 #include "soundcloud.h"
 #include "startup.h"
@@ -36,6 +38,10 @@ private slots:
     void describesCookieSessions();
     void readsConfigValues();
     void parsesCavaFrames();
+    void buildsTheMilkdropCaptureArguments();
+    void countsWholeStereoFrames();
+    void trimsToWholeStereoFrames();
+    void capturesAndReleasesTheAudioTap();
     void dropsGarbledCavaFrames();
     void findsTheWidevineCdm();
     void readsTheAppleSessionJar();
@@ -817,6 +823,129 @@ void HuruwaveTests::normalisesTheStartupProvider()
     startup.configure(QStringLiteral("q"), QStringLiteral("tidal"), QString(), QString(), QString(), false, QString());
     QCOMPARE(startup.provider(), QStringLiteral("ytmusic"));
     QCOMPARE(startup.appleWebAvailable(), false);
+}
+
+// The capture command line is the interface to parec: a wrong flag reads as
+// "the visualizer is silent", which is indistinguishable from a quiet track.
+void HuruwaveTests::buildsTheMilkdropCaptureArguments()
+{
+    const QStringList args = Milkdrop::captureArguments(QStringLiteral("alsa_output.usb-X.monitor"));
+    QCOMPARE(args.size(), 5);
+    QCOMPARE(args.at(0), QStringLiteral("--device=alsa_output.usb-X.monitor"));
+    QCOMPARE(args.at(1), QStringLiteral("--format=s16le"));
+    QCOMPARE(args.at(2), QStringLiteral("--rate=44100"));
+    QCOMPARE(args.at(3), QStringLiteral("--channels=2"));
+    QCOMPARE(args.at(4), QStringLiteral("--raw"));
+
+    // An unknown monitor must still produce a well-formed command line: parec is
+    // what reports the failure, and a half-built argv would fail differently.
+    QVERIFY(Milkdrop::captureArguments(QString()).first().startsWith(QStringLiteral("--device=")));
+}
+
+void HuruwaveTests::countsWholeStereoFrames()
+{
+    // One stereo frame is 2 channels x 2 bytes.
+    QCOMPARE(Milkdrop::framesIn(QByteArray(8, '\0')), 2);
+    QCOMPARE(Milkdrop::framesIn(QByteArray(4096, '\0')), 1024);
+    QCOMPARE(Milkdrop::framesIn(QByteArray()), 0);
+    // A trailing partial frame is not delivered to projectM.
+    QCOMPARE(Milkdrop::framesIn(QByteArray(3, '\0')), 0);
+    QCOMPARE(Milkdrop::framesIn(QByteArray(7, '\0')), 1);
+}
+
+void HuruwaveTests::trimsToWholeStereoFrames()
+{
+    // Nothing to drop while the buffer is within its cap.
+    QCOMPARE(Milkdrop::bytesToTrim(4096, 4096), 0);
+    QCOMPARE(Milkdrop::bytesToTrim(100, 4096), 0);
+    // Past the cap the drop is rounded UP to a frame boundary: dropping exactly
+    // 1 byte would leave the buffer starting mid-sample, and every frame after it
+    // would be left/right swapped forever.
+    QCOMPARE(Milkdrop::bytesToTrim(4097, 4096), 4);
+    QCOMPARE(Milkdrop::bytesToTrim(4099, 4096), 4);
+    QCOMPARE(Milkdrop::bytesToTrim(4100, 4096), 4);
+    QCOMPARE(Milkdrop::bytesToTrim(4101, 4096), 8);
+    QVERIFY(Milkdrop::bytesToTrim(5000, 4096) % 4 == 0);
+    QVERIFY(Milkdrop::bytesToTrim(5000, 4096) >= 904);
+}
+
+// The tap is a child process, so this is the one test that runs a real one: a
+// stub that emits a fixed PCM chunk proves the capture is started with the argv
+// we build, that its bytes reach the renderer's reader, and -- the part that
+// would otherwise leak an audio stream for the rest of the session -- that
+// closing the window stops it.
+void HuruwaveTests::capturesAndReleasesTheAudioTap()
+{
+#ifndef HURUWAVE_MILKDROP
+    // The build has no projectM, so the visualizer reports itself unavailable and
+    // there is no capture to exercise. Skipped rather than asserted: the point of
+    // HURUWAVE_MILKDROP=OFF is that the app still builds and passes on a host
+    // without the library.
+    QSKIP("this build has no projectM (HURUWAVE_MILKDROP=OFF)");
+#endif
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    // Four stereo frames with distinct bytes, so the byte order projectM's
+    // addPCM16Data expects (little-endian channel pairs) is actually checked.
+    QByteArray sample;
+    sample.reserve(16);
+    for (int i = 1; i <= 16; ++i)
+        sample.append(char(i));
+    const QString fixture = dir.filePath(QStringLiteral("pcm.raw"));
+    QFile data(fixture);
+    QVERIFY(data.open(QIODevice::WriteOnly));
+    QCOMPARE(data.write(sample), qint64(16));
+    data.close();
+
+    // A stub "parec": emits those bytes and then waits, so the process is still
+    // alive to be checked (and to be stopped) after the data arrives. `cat` is
+    // deliberate -- a shell `printf` writes into a pipe buffer that is never
+    // flushed while the stub sleeps, so nothing would arrive until it exited.
+    const QString script = dir.filePath(QStringLiteral("stub-capture.sh"));
+    QFile file(script);
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text));
+    file.write("#!/bin/sh\n"
+               "cat " + QFile::encodeName(fixture) + "\n"
+               "sleep 30\n");
+    file.close();
+    QVERIFY(QFile::setPermissions(script, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+
+    const QString presets = dir.filePath(QStringLiteral("presets"));
+    QVERIFY(QDir().mkpath(presets));
+    // A monitor source is stated rather than resolved: the test must not depend on
+    // the machine having a sound server.
+    Milkdrop milkdrop(nullptr, script, presets, QStringLiteral("stub.monitor"));
+    QVERIFY(milkdrop.available());
+
+    // Closed, it holds nothing.
+    QVERIFY(!milkdrop.captureRunning());
+
+    milkdrop.setOpen(true);
+    QTRY_VERIFY_WITH_TIMEOUT(milkdrop.captureRunning(), 5000);
+
+    // The wait must not consume anything: QTRY_VERIFY evaluates its expression
+    // more than once per check, so a draining `takePcm()` inside it reads the
+    // buffer on the first call and reports false on the second -- which looked
+    // exactly like "the capture never delivered audio".
+    QTRY_VERIFY_WITH_TIMEOUT(milkdrop.pendingFrames() > 0, 5000);
+
+    short frames[64];
+    const int got = milkdrop.takePcm(frames, 64);
+    QCOMPARE(got, 4);
+    QCOMPARE(milkdrop.pendingFrames(), 0);
+    // Byte order is what projectM's addPCM16Data expects: interleaved
+    // little-endian pairs, so bytes 1,2 are frame 0's left/right and the last
+    // frame is bytes 15,16.
+    QCOMPARE(frames[0], short(0x0201));
+    QCOMPARE(frames[1], short(0x0403));
+    QCOMPARE(frames[7], short(0x100f));
+
+    milkdrop.setOpen(false);
+    QVERIFY(!milkdrop.captureRunning());
+    // The buffer is cleared on close, so reopening cannot replay stale audio.
+    QCOMPARE(milkdrop.takePcm(frames, 64), 0);
 }
 
 QTEST_MAIN(HuruwaveTests)
