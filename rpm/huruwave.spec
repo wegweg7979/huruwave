@@ -14,7 +14,7 @@
 %global debug_package %{nil}
 
 Name:           huruwave
-Version:        0.3.0
+Version:        0.4.0
 Release:        1%{?dist}
 Summary:        An Omarchy-native music player: YouTube Music, Apple Music, SoundCloud and local files
 
@@ -40,6 +40,10 @@ BuildRequires:  desktop-file-utils
 # qt6-qtbase-devel.
 BuildRequires:  qt6-qtbase-devel
 BuildRequires:  qt6-qtdeclarative-devel
+# libprojectM is what draws the Milkdrop window (HURUWAVE_MILKDROP=ON, below).
+# Fedora's 3.1.x ships the pre-4.0 C++ API; the app is written against it, so no
+# COPR copy of projectM is needed for this release.
+BuildRequires:  libprojectM-devel
 # The in-app Apple Music DRM surface (HURUWAVE_APPLE_WEB=ON, below) is QtWebEngine:
 # an embedded Chromium, because Apple's full tracks are DRM-protected and mpv cannot
 # use a CDM at all. The CDM itself is NOT a dependency of anything here — it is
@@ -57,6 +61,10 @@ Requires:       yt-dlp
 Requires:       qt6-qtbase
 Requires:       qt6-qtdeclarative
 Requires:       qt6-qtwayland
+# Linked, not optional: the Milkdrop visualizer is built in (HURUWAVE_MILKDROP=ON),
+# so without this the app would not start at all. It also carries the preset set
+# (/usr/share/projectM/presets) the visualizer reads.
+Requires:       libprojectM
 # Linked, not optional: a build with the DRM surface needs the web engine at run
 # time, so on a machine without this package the app would not start at all. It is
 # what plays Apple's full tracks in-window (the Widevine CDM it also needs is the
@@ -83,7 +91,12 @@ that panel borrows a Widevine CDM and an Apple session from the user's own brows
 package). It publishes org.mpris.MediaPlayer2.huruwave on the session bus, so the
 desktop's own media controls (playerctl, the media keys, the Omarchy bar's media
 module) can read and drive it, and it remembers volume, catalog, shuffle, repeat
-and window size between runs. Everything it knows about
+and window size between runs.
+
+It also has a Milkdrop visualizer in a window of its own (`V` in the player, or
+the `viz` control in the transport bar), drawn by libprojectM from the same
+monitor source cava reads, so the presets react to whatever is playing -- mpv,
+the Apple DRM surface, or anything else on the machine. Everything it knows about
 its catalogs — including which cookie source the session came from — is readable
 from a shell as well as from the window (`huruwave --search ... --no-window`,
 `huruwave --playlist LM --no-window`, `huruwave --cookies-status`,
@@ -97,7 +110,10 @@ from a shell as well as from the window (`huruwave --search ... --no-window`,
 # is for, and the BuildRequires above guarantee it can be built. A plain
 # `bin/build` leaves it OFF, so a machine without qt6-qtwebengine-devel still gets
 # a working player (one that hands full Apple tracks to the browser).
-%cmake -DCMAKE_BUILD_TYPE=Release -DHURUWAVE_APPLE_WEB=ON
+# HURUWAVE_MILKDROP=ON is the packaged default for the same reason: the
+# BuildRequires above guarantee libprojectM is there, and a build that silently
+# dropped the visualizer would look identical to one where it is broken.
+%cmake -DCMAKE_BUILD_TYPE=Release -DHURUWAVE_APPLE_WEB=ON -DHURUWAVE_MILKDROP=ON
 %cmake_build
 
 %install
@@ -127,6 +143,37 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/huruwave.desktop
 %{_datadir}/applications/huruwave.desktop
 
 %changelog
+* Mon Dec 15 2026 wegweg7979 <diode-crumble-0h@icloud.com> - 0.4.0-1
+- The player has a Milkdrop visualizer, in a window of its own. `V` in the player
+  or the `viz` control in the transport bar opens it; in that window `N`/`P` step
+  presets, a click steps one too, `Space` plays/pauses and `Esc` closes it.
+- It is drawn by libprojectM 3.1 (Fedora's package — the pre-4.0 C++ API, not the
+  4.x C API the standalone Qt frontend uses), into a QQuickFramebufferObject with
+  its projectM::Settings pointed at /usr/share/projectM/{presets,fonts}. Building
+  it needed three fixes that each presented as a blank window: an FBO item only
+  renders when update() is requested (without a ~30 Hz request the scene graph
+  calls render() once and the visualizer freezes on frame 0); projectM leaves its
+  own FBO bound and the GL state dirty, so Qt composites the wrong target; and
+  projectM draws with alpha 0, which is invisible once Qt composites the item
+  premultiplied. All three are comments at the call site, with the reason.
+- The audio is the monitor tap, not a second engine: mpv still owns playback, and
+  parec reads the default sink's `.monitor` — the same source cava already reads for
+  the panel bars — as raw s16le stereo, which is what projectM's PCM ring wants. So
+  the presets react to what the user actually hears, including the Apple DRM
+  surface, and no DSP was added to the app.
+- The capture is a child process and is started only while the window is open and
+  stopped when it closes (verified by test: a stub capture is started, its bytes
+  reach the renderer's reader in the byte order projectM expects, and closing
+  releases it). A buffer that outruns the renderer is trimmed to whole stereo
+  frames, since dropping a partial frame would desynchronise every later sample.
+- No presets or no audio are two different problems and are reported as such: a
+  build or box without projectM says so where the visuals would be, while a missing
+  monitor source only means the presets are still — the visuals still render, and
+  the warning sits in a corner instead of across the middle of the screen.
+- Not owning a sound server is not a build failure: HURUWAVE_MILKDROP=OFF builds and
+  passes on a host without libprojectM-devel (one test skips with that reason), and
+  the packaged build turns it ON with the matching BuildRequires, so a green COPR
+  build cannot ship a huruwave without the visualizer.
 * Mon Dec 14 2026 wegweg7979 <diode-crumble-0h@icloud.com> - 0.3.0-1
 - The desktop can finally SEE the player. huruwave publishes
   org.mpris.MediaPlayer2.huruwave on the session bus, so playerctl, the media keys
