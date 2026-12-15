@@ -85,6 +85,17 @@ public:
     {
         m_size = size;
         ensureEngine();
+#ifdef HURUWAVE_MILKDROP
+        // projectM's renderer OWNS its render targets and one window size: given a
+        // bigger framebuffer it keeps drawing the old geometry (the visuals stay
+        // their original size in the corner, or stretched). `projectM_resetGL` is
+        // its own resize path -- it stores the new size and rebuilds the renderer --
+        // and this is the hook Qt gives us for a resize, with the context current.
+        if (m_engine && size != m_engineSize) {
+            m_engine->projectM_resetGL(size.width(), size.height());
+            m_engineSize = size;
+        }
+#endif
         QOpenGLFramebufferObjectFormat format;
         format.setAttachment(QOpenGLFramebufferObject::CombinedDepthStencil);
         return new QOpenGLFramebufferObject(size, format);
