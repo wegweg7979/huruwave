@@ -38,7 +38,7 @@ QString State::defaultPath()
 }
 
 QJsonObject State::toJson(int volume, const QString &provider, bool shuffle, int repeatMode,
-                          int width, int height)
+                          int width, int height, bool milkdropFullscreen)
 {
     QJsonObject document;
     document.insert(QStringLiteral("volume"), volume);
@@ -47,6 +47,7 @@ QJsonObject State::toJson(int volume, const QString &provider, bool shuffle, int
     document.insert(QStringLiteral("repeat"), repeatMode);
     document.insert(QStringLiteral("windowWidth"), width);
     document.insert(QStringLiteral("windowHeight"), height);
+    document.insert(QStringLiteral("milkdropFullscreen"), milkdropFullscreen);
     return document;
 }
 
@@ -62,6 +63,7 @@ void State::load()
 
     m_volume = clamped(document.value(QStringLiteral("volume")), m_volume, kMinVolume, kMaxVolume);
     m_shuffle = document.value(QStringLiteral("shuffle")).toBool(m_shuffle);
+    m_milkdropFullscreen = document.value(QStringLiteral("milkdropFullscreen")).toBool(m_milkdropFullscreen);
     m_repeatMode = clamped(document.value(QStringLiteral("repeat")), m_repeatMode, 0, 2);
     m_windowWidth = clamped(document.value(QStringLiteral("windowWidth")), m_windowWidth,
                             kMinWidth, kMaxWidth);
@@ -84,7 +86,7 @@ bool State::writeNow() const
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
         return false;
     file.write(QJsonDocument(toJson(m_volume, m_provider, m_shuffle, m_repeatMode,
-                                    m_windowWidth, m_windowHeight))
+                                    m_windowWidth, m_windowHeight, m_milkdropFullscreen))
                    .toJson(QJsonDocument::Indented));
     return file.commit();
 }
@@ -136,6 +138,15 @@ void State::setRepeatMode(int mode)
         return;
     m_repeatMode = mode;
     emit repeatModeChanged();
+    scheduleSave();
+}
+
+void State::setMilkdropFullscreen(bool fullscreen)
+{
+    if (fullscreen == m_milkdropFullscreen)
+        return;
+    m_milkdropFullscreen = fullscreen;
+    emit milkdropFullscreenChanged();
     scheduleSave();
 }
 

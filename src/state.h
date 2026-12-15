@@ -23,6 +23,11 @@ class State : public QObject {
     Q_PROPERTY(int repeatMode READ repeatMode WRITE setRepeatMode NOTIFY repeatModeChanged)
     Q_PROPERTY(int windowWidth READ windowWidth WRITE setWindowWidth NOTIFY windowWidthChanged)
     Q_PROPERTY(int windowHeight READ windowHeight WRITE setWindowHeight NOTIFY windowHeightChanged)
+    // Whether the Milkdrop window was full screen when it was last closed. The
+    // window is a second surface with its own geometry, so the main window's size
+    // says nothing about it.
+    Q_PROPERTY(bool milkdropFullscreen READ milkdropFullscreen WRITE setMilkdropFullscreen
+                   NOTIFY milkdropFullscreenChanged)
 
 public:
     // The path is injectable so the tests never touch the user's own state.
@@ -45,6 +50,7 @@ public:
     int repeatMode() const { return m_repeatMode; }
     int windowWidth() const { return m_windowWidth; }
     int windowHeight() const { return m_windowHeight; }
+    bool milkdropFullscreen() const { return m_milkdropFullscreen; }
 
     void setVolume(int volume);
     void setProvider(const QString &provider);
@@ -52,6 +58,7 @@ public:
     void setRepeatMode(int mode);
     void setWindowWidth(int width);
     void setWindowHeight(int height);
+    void setMilkdropFullscreen(bool fullscreen);
 
     // Writes the current values now, skipping the debounce (tests, and the
     // aboutToQuit path in main.cpp).
@@ -61,7 +68,7 @@ public:
     void load();
 
     static QJsonObject toJson(int volume, const QString &provider, bool shuffle, int repeatMode,
-                              int width, int height);
+                              int width, int height, bool milkdropFullscreen);
 
 signals:
     void volumeChanged();
@@ -70,6 +77,7 @@ signals:
     void repeatModeChanged();
     void windowWidthChanged();
     void windowHeightChanged();
+    void milkdropFullscreenChanged();
 
 private:
     void scheduleSave();
@@ -83,4 +91,5 @@ private:
     int m_repeatMode = 0;
     int m_windowWidth = 1180;
     int m_windowHeight = 720;
+    bool m_milkdropFullscreen = false;
 };

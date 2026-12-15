@@ -706,6 +706,7 @@ void HuruwaveTests::remembersStateAcrossRuns()
         first.setRepeatMode(2);
         first.setWindowWidth(1500);
         first.setWindowHeight(900);
+        first.setMilkdropFullscreen(true);
         first.flush();
     }
     {
@@ -716,6 +717,9 @@ void HuruwaveTests::remembersStateAcrossRuns()
         QCOMPARE(second.repeatMode(), 2);
         QCOMPARE(second.windowWidth(), 1500);
         QCOMPARE(second.windowHeight(), 900);
+        // The visualizer's window is a second surface: its full-screen state is
+        // remembered on its own, not inferred from the main window.
+        QVERIFY(second.milkdropFullscreen());
 
         // Out of range is clamped rather than adopted: a hand-edited file must not
         // set a volume mpv refuses or a window too small for the layout to draw.

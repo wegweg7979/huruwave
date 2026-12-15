@@ -22,7 +22,28 @@ Window {
     height: 660
     minimumWidth: 480
     minimumHeight: 270
+
+    // Full screen is the point of a visualizer, so it has the gesture every video
+    // window has (F11) and the state is remembered: a full-screen visualizer is
+    // something the user chooses once, not once per session. The compositor's own
+    // Super+F works too -- this watches the property, so either route is stored.
+    function toggleFullscreen() {
+        root.visibility = root.visibility === Window.FullScreen ? Window.Windowed : Window.FullScreen
+    }
+
+    onVisibilityChanged: {
+        if (visibility === Window.FullScreen)
+            State.milkdropFullscreen = true
+        else if (visibility === Window.Windowed)
+            State.milkdropFullscreen = false
+        // Hidden (the window closed) is deliberately ignored: closing must not
+        // forget the preference.
+    }
+
     visible: Milkdrop.open
+    // Applied when the window is actually shown: setting visibility on a window
+    // that has no platform surface yet is what makes a "remembered" full screen
+    // silently reopen windowed.
     color: "black"
     title: qsTr("huruwave · milkdrop")
 
@@ -31,8 +52,13 @@ Window {
     onClosing: Milkdrop.setOpen(false)
     onTrackTitleChanged: caption.flash()
     onVisibleChanged: {
-        if (!visible)
+        if (!visible) {
+            // Closing also switches the state off, which is what stops the audio
+            // capture with the window.
             Milkdrop.setOpen(false)
+        } else if (State.milkdropFullscreen && visibility !== Window.FullScreen) {
+            visibility = Window.FullScreen
+        }
     }
 
     MilkdropItem {
@@ -125,9 +151,8 @@ Window {
                 // The preset name is the visualizer's own identity, so it is worth
                 // showing; the key hint is what makes the window usable without
                 // reading the help list.
-                text: Milkdrop.presetName.length > 0
-                      ? Milkdrop.presetName + qsTr("  ·  N next preset · P previous · Esc close")
-                      : qsTr("N next preset · P previous · Esc close")
+                text: (Milkdrop.presetName.length > 0 ? Milkdrop.presetName + "  ·  " : "")
+                      + qsTr("N next preset · P previous · F11 full screen · Esc closes")
                 color: Theme.subtle
                 font.family: Theme.fontFamily
                 font.pixelSize: 11
@@ -142,7 +167,23 @@ Window {
     Shortcut {
         sequence: "Escape"
         context: Qt.WindowShortcut
-        onActivated: Milkdrop.setOpen(false)
+        onActivated: {
+            // Escape leaves full screen first, then closes: one key cannot mean
+            // both, and a full-screen window with no way out but the compositor
+            // is a trap.
+            if (root.visibility === Window.FullScreen)
+                root.toggleFullscreen()
+            else
+                Milkdrop.setOpen(false)
+        }
+    }
+    Shortcut {
+        sequence: "F11"
+        context: Qt.WindowShortcut
+        onActivated: {
+            root.toggleFullscreen()
+            caption.flash()
+        }
     }
     Shortcut {
         sequence: "N"

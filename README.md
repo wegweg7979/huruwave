@@ -81,8 +81,11 @@ presets through [projectM], reacting to what is playing. In that window:
 |---|---|
 | `N` / `P` | next / previous preset |
 | Click | next preset |
+| `F11` | full screen (also the compositor's own fullscreen key) |
 | `Space` | play / pause |
-| `Esc` | close the window |
+| `Esc` | leave full screen, then close the window |
+
+The window reopens full screen if that is how you left it.
 
 The audio comes from the output device, not from mpv: `parec` records the default
 sink's `.monitor` — the same source cava reads for the panel bars — so the presets
