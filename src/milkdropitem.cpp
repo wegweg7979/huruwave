@@ -158,12 +158,13 @@ private:
             return;
         }
         projectM::Settings settings;
-        settings.datadir = "/usr/share/projectM";
+        const QString data = Milkdrop::dataDirectory();
+        settings.datadir = data.toStdString();
         // Left empty, projectM scans a literal "presets textures" path and finds
         // nothing, so this is stated rather than inferred.
         settings.presetURL = m_milkdrop->presetDirectory().toStdString();
-        settings.titleFontURL = "/usr/share/projectM/fonts/Vera.ttf";
-        settings.menuFontURL = "/usr/share/projectM/fonts/VeraMono.ttf";
+        settings.titleFontURL = (data + QStringLiteral("/fonts/Vera.ttf")).toStdString();
+        settings.menuFontURL = (data + QStringLiteral("/fonts/VeraMono.ttf")).toStdString();
         settings.windowWidth = m_size.width();
         settings.windowHeight = m_size.height();
         settings.fps = 30;

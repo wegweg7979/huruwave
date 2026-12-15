@@ -75,6 +75,10 @@ public:
     void reportPresetName(const QString &name);
 
     QString presetDirectory() const { return m_presetDir; }
+    // projectM's data directory (presets/, fonts/). Fedora installs it at
+    // /usr/share/projectM; HURUWAVE_PROJECTM_DATA points somewhere else, which is
+    // what lets a private copy be tried without touching the system.
+    static QString dataDirectory();
     // True while the audio capture process is running (the tests' proof that
     // closing the window really releases the stream).
     bool captureRunning() const;

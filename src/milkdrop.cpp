@@ -9,9 +9,9 @@
 
 namespace {
 
-// projectM's preset set. The Fedora package puts it here; a COPR build of a
+// projectM's data directory. The Fedora package puts it here; a COPR build of a
 // newer libprojectM keeps the same path, so this is not a version detail.
-constexpr auto kPresetDir = "/usr/share/projectM/presets";
+constexpr auto kDataDir = "/usr/share/projectM";
 
 // The capture keeps at most this much audio waiting. The renderer takes a chunk
 // per frame, so this is only reached if rendering stalls (a minimised window, a
@@ -20,11 +20,17 @@ constexpr int kMaxBufferedBytes = 44100 * 4 * 2;  // 2 s of s16le stereo
 
 }  // namespace
 
+QString Milkdrop::dataDirectory()
+{
+    const QByteArray override = qgetenv("HURUWAVE_PROJECTM_DATA");
+    return override.isEmpty() ? QString::fromLatin1(kDataDir) : QString::fromLocal8Bit(override);
+}
+
 Milkdrop::Milkdrop(QObject *parent, const QString &captureBinary, const QString &presetDir,
                    const QString &monitorSource)
     : QObject(parent),
       m_captureBinary(captureBinary.isEmpty() ? QStringLiteral("parec") : captureBinary),
-      m_presetDir(presetDir.isEmpty() ? QString::fromLatin1(kPresetDir) : presetDir),
+      m_presetDir(presetDir.isEmpty() ? dataDirectory() + QStringLiteral("/presets") : presetDir),
       m_monitorSource(monitorSource)
 {
     // Same seam as HURUWAVE_CAVA: pointing the capture at a binary that does not
