@@ -419,8 +419,12 @@ ApplicationWindow {
             for (let i = 0; i < tracks.length; ++i)
                 if (tracks[i].url && tracks[i].url.length > 0)
                     ++playable
-            window.statusLine = qsTr("%1 songs from Apple Music · %2 with a preview")
-                                    .arg(tracks.length).arg(playable)
+            let line = qsTr("%1 songs from Apple Music · %2 with a preview")
+                           .arg(tracks.length).arg(playable)
+            // The catalog API is the main path; say so when the older one served it.
+            if (AppleMusic.transport === "itunes")
+                line += qsTr(" · iTunes fallback")
+            window.statusLine = line
             window.adoptMetadataForCurrent(tracks)
         }
 

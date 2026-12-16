@@ -7,6 +7,7 @@
 
 #include "applemusic.h"
 #include "applesession.h"
+#include "appletoken.h"
 #include "config.h"
 #include "milkdrop.h"
 #include "mpris.h"
@@ -33,6 +34,9 @@ private slots:
     void readsQuotedAndBareValues();
     void parsesYtMusicSearchPayload();
     void parsesAppleMusicSearchPayload();
+    void parsesAmpApiSearchPayload();
+    void selectsTheWebPlayerDeveloperToken();
+    void expiresAStaleDeveloperToken();
     void parsesSoundCloudSearchPayload();
     void findsTheSoundCloudClientId();
     void describesCookieSessions();
@@ -286,6 +290,187 @@ void HuruwaveTests::parsesAppleMusicSearchPayload()
 
     QVERIFY(AppleMusic::parseResults(QByteArrayLiteral("not json")).isEmpty());
     QVERIFY(AppleMusic::parseResults(QByteArrayLiteral("{}")).isEmpty());
+}
+
+// The catalog API's answer. Three things matter beyond the field names: the
+// song's own album (a hit used to carry only the collection it matched), Apple's
+// `topResults` ranking so a title search opens with the studio track, and the
+// artwork template, whose size is substituted rather than guessed.
+void HuruwaveTests::parsesAmpApiSearchPayload()
+{
+    const QJsonObject artwork{{QStringLiteral("url"),
+                              QStringLiteral("https://is1-ssl.mzstatic.com/image/thumb/Music/abc/"
+                                             "cover.jpg/{w}x{h}bb.jpg")},
+                              {QStringLiteral("width"), 1440}};
+
+    auto song = [&artwork](const QString &id, const QString &title, qint64 milliseconds,
+                           const QString &previewUrl) {
+        QJsonObject attributes{
+            {QStringLiteral("name"), title},
+            {QStringLiteral("artistName"), QStringLiteral("Boards of Canada")},
+            {QStringLiteral("albumName"), QStringLiteral("Music Has the Right to Children")},
+            {QStringLiteral("durationInMillis"), static_cast<double>(milliseconds)},
+            {QStringLiteral("artwork"), artwork},
+            {QStringLiteral("url"), QStringLiteral("https://music.apple.com/gb/song/x/") + id}};
+        if (!previewUrl.isEmpty()) {
+            attributes.insert(QStringLiteral("previews"),
+                              QJsonArray{QJsonObject{{QStringLiteral("url"), previewUrl}}});
+        }
+        return QJsonObject{{QStringLiteral("id"), id},
+                           {QStringLiteral("type"), QStringLiteral("songs")},
+                           {QStringLiteral("attributes"), attributes}};
+    };
+
+    const QJsonObject roygbiv =
+        song(QStringLiteral("281116081"), QStringLiteral("Roygbiv"), 152000,
+             QStringLiteral("https://audio-ssl.itunes.apple.com/AudioPreview211/roygbiv.m4a"));
+    const QJsonObject turquoise = song(QStringLiteral("281116078"),
+                                       QStringLiteral("Turquoise Hexagon Sun"), 307880, QString());
+    const QJsonObject olson =
+        song(QStringLiteral("281116024"), QStringLiteral("Olson"), 250000,
+             QStringLiteral("https://audio-ssl.itunes.apple.com/AudioPreview211/olson.m4a"));
+
+    // Apple ranks the hits itself: Olson first, then a song this reply does not
+    // carry and an artist entry, which are not rows.
+    const QJsonArray topResults{
+        QJsonObject{{QStringLiteral("id"), QStringLiteral("281116024")},
+                    {QStringLiteral("type"), QStringLiteral("songs")}},
+        QJsonObject{{QStringLiteral("id"), QStringLiteral("999")},
+                    {QStringLiteral("type"), QStringLiteral("songs")}},
+        QJsonObject{{QStringLiteral("id"), QStringLiteral("39883194")},
+                    {QStringLiteral("type"), QStringLiteral("artists")}}};
+
+    const QJsonObject payload{
+        {QStringLiteral("results"),
+         QJsonObject{
+             {QStringLiteral("songs"),
+              QJsonObject{{QStringLiteral("data"), QJsonArray{roygbiv, turquoise, olson}}}},
+             {QStringLiteral("topResults"), QJsonObject{{QStringLiteral("data"), topResults}}}}}};
+
+    const QVariantList tracks =
+        AppleMusic::parseSearch(QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    QCOMPARE(tracks.size(), 3);
+
+    // Ranked first by topResults, then the rest in the order Apple listed them.
+    QCOMPARE(tracks.at(0).toMap().value(QStringLiteral("title")).toString(),
+             QStringLiteral("Olson"));
+    QCOMPARE(tracks.at(1).toMap().value(QStringLiteral("title")).toString(),
+             QStringLiteral("Roygbiv"));
+    QCOMPARE(tracks.at(2).toMap().value(QStringLiteral("title")).toString(),
+             QStringLiteral("Turquoise Hexagon Sun"));
+
+    const QVariantMap first = tracks.at(1).toMap();
+    QCOMPARE(first.value(QStringLiteral("artist")).toString(), QStringLiteral("Boards of Canada"));
+    QCOMPARE(first.value(QStringLiteral("album")).toString(),
+             QStringLiteral("Music Has the Right to Children"));
+    QCOMPARE(first.value(QStringLiteral("duration")).toString(), QStringLiteral("2:32"));
+    QCOMPARE(first.value(QStringLiteral("playable")).toBool(), true);
+    QCOMPARE(first.value(QStringLiteral("source")).toString(), QStringLiteral("apple"));
+    QVERIFY(first.value(QStringLiteral("url")).toString().endsWith(QStringLiteral(".m4a")));
+    QVERIFY(first.value(QStringLiteral("webUrl"))
+                .toString()
+                .startsWith(QStringLiteral("https://music.apple.com/")));
+    // The template's size is filled in: the API serves 1440 px natively.
+    QVERIFY(first.value(QStringLiteral("thumbnail")).toString().endsWith(
+        QStringLiteral("900x900bb.jpg")));
+    QVERIFY(!first.value(QStringLiteral("thumbnail")).toString().contains(QStringLiteral("{w}")));
+
+    // No preview: listed, never offered as audio.
+    const QVariantMap withoutPreview = tracks.at(2).toMap();
+    QCOMPARE(withoutPreview.value(QStringLiteral("playable")).toBool(), false);
+    QVERIFY(withoutPreview.value(QStringLiteral("url")).toString().isEmpty());
+    QCOMPARE(withoutPreview.value(QStringLiteral("duration")).toString(), QStringLiteral("5:07"));
+
+    QVERIFY(AppleMusic::parseSearch(QByteArrayLiteral("not json")).isEmpty());
+    QVERIFY(AppleMusic::parseSearch(QByteArrayLiteral("{}")).isEmpty());
+}
+
+// The web player's bundle carries several JWTs and only the AMPWebPlay one is
+// accepted; picking a metrics token makes every catalog call 401.
+static QByteArray jwtWithPayload(const QJsonObject &payload)
+{
+    const QByteArray header = QByteArrayLiteral("eyJ0eXAiOiJKV1QiLCJhbGciOiJFUzI1NiJ9");
+    // The real format is unpadded base64url, and the scraper's pattern expects it.
+    QByteArray body =
+        QJsonDocument(payload).toJson(QJsonDocument::Compact).toBase64(QByteArray::Base64UrlEncoding);
+    body.replace('=', "");
+    return header + '.' + body + QByteArrayLiteral(".c2lnbmF0dXJl");
+}
+
+void HuruwaveTests::selectsTheWebPlayerDeveloperToken()
+{
+    const qint64 exp = 1802456356;
+    const QByteArray metrics = jwtWithPayload(
+        QJsonObject{{QStringLiteral("iss"), QStringLiteral("5IKPP2IECQ")},
+                    {QStringLiteral("exp"), static_cast<double>(exp)}});
+    const QByteArray webPlay = jwtWithPayload(
+        QJsonObject{{QStringLiteral("iss"), QStringLiteral("AMPWebPlay")},
+                    {QStringLiteral("exp"), static_cast<double>(exp)}});
+
+    const QByteArray bundle = QByteArrayLiteral("const a=\"") + metrics + QByteArrayLiteral("\";"
+                               "const b=\"") + webPlay + QByteArrayLiteral("\";");
+    QCOMPARE(AppleToken::selectDeveloperToken(bundle), webPlay);
+    QCOMPARE(AppleToken::jwtExpiry(webPlay), exp);
+
+    // Only decoys: the first with an `exp` is the fallback, and a JWT without one
+    // is never picked, because nothing can tell whether it is already dead.
+    QCOMPARE(AppleToken::selectDeveloperToken(metrics), metrics);
+    const QByteArray noExpiry = jwtWithPayload(
+        QJsonObject{{QStringLiteral("iss"), QStringLiteral("AMPWebPlay")}});
+    QVERIFY(AppleToken::selectDeveloperToken(noExpiry).isEmpty());
+    QVERIFY(AppleToken::selectDeveloperToken(QByteArrayLiteral("no tokens here")).isEmpty());
+
+    // The bundle's own path decides which script is fetched.
+    QCOMPARE(AppleToken::parseBundlePath(
+                 QByteArrayLiteral("<script src=\"/assets/index~BNq2E3hH4J.js\"></script>")),
+             QStringLiteral("/assets/index~BNq2E3hH4J.js"));
+    QCOMPARE(AppleToken::parseBundlePath(QByteArrayLiteral("<link href=\"/assets/index-abc.js\">")),
+             QStringLiteral("/assets/index-abc.js"));
+    QVERIFY(AppleToken::parseBundlePath(QByteArrayLiteral("<html></html>")).isEmpty());
+}
+
+// A token inside its last hour is not reused: paired with a session header it
+// makes every call 401 until the process restarts, which is a failure that looks
+// like "Apple Music is broken" rather than "the cache is stale".
+void HuruwaveTests::expiresAStaleDeveloperToken()
+{
+    const qint64 now = 1000000;
+    QVERIFY(!AppleToken::fresh(now + AppleToken::kFreshSlackSeconds, now));
+    QVERIFY(AppleToken::fresh(now + AppleToken::kFreshSlackSeconds + 1, now));
+    QVERIFY(!AppleToken::fresh(now - 10, now));
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("apple-devtoken.json"));
+
+    AppleToken::Token token;
+    token.jwt = jwtWithPayload(QJsonObject{{QStringLiteral("iss"), QStringLiteral("AMPWebPlay")},
+                                          {QStringLiteral("exp"), static_cast<double>(now + 7200)}});
+    token.exp = AppleToken::jwtExpiry(token.jwt);
+    QVERIFY(AppleToken::saveCached(path, token));
+
+    AppleToken::Token loaded;
+    QVERIFY(AppleToken::loadCached(path, now, loaded));
+    QCOMPARE(loaded.jwt, token.jwt);
+    QCOMPARE(loaded.exp, token.exp);
+
+    // Owner-only: it is a bearer token for an Apple-hosted API.
+    const QFile::Permissions permissions = QFile::permissions(path);
+    QVERIFY(permissions.testFlag(QFile::ReadOwner));
+    QVERIFY(!permissions.testFlag(QFile::ReadGroup));
+    QVERIFY(!permissions.testFlag(QFile::ReadOther));
+
+    // Two hours later it is inside the slack window and must not be used.
+    AppleToken::Token stale;
+    QVERIFY(!AppleToken::loadCached(path, now + 3600, stale));
+    // A cache that is not a token is a miss, not an error.
+    QFile corrupt(path);
+    QVERIFY(corrupt.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    corrupt.write("{\"token\":\"garbage\",\"exp\":99999999999}");
+    corrupt.close();
+    QVERIFY(!AppleToken::loadCached(path, now, stale));
+    AppleToken::forgetCached(path);
+    QVERIFY(!QFile::exists(path));
 }
 
 // The shape the API uses for a track's streams: a list of {format:{protocol}}.

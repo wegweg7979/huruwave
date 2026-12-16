@@ -229,6 +229,9 @@ int main(int argc, char *argv[])
 
     YtMusic provider;
     AppleMusic apple;
+    // The session this machine's browser already has picks the storefront and
+    // travels with catalog calls; without one the provider is unchanged.
+    apple.useSession(appleSession);
     SoundCloud soundcloud;
 
     // The cookie source is decided once. The providers resolve it themselves for

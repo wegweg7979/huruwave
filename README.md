@@ -68,6 +68,16 @@ silently, and that smoke render is what catches it.
 Which catalog the search box talks to is picked in the sidebar (`SEARCH IN`), and
 the same rail says whether the app found a usable YouTube Music session.
 
+Apple Music search goes through the catalog API `music.apple.com` itself calls
+(`amp-api.music.apple.com`), with the web player's own developer token: it is read
+out of the player's JavaScript bundle on first use and cached in
+`~/.cache/huruwave/apple-devtoken.json` (owner-only) until shortly before it
+expires. No Apple account is needed for that, and no MusicKit key. What plays is
+still the 30-second preview; the full track needs the DRM surface (`F`). A session
+found by `bin/apple-session` picks the storefront (its `geo` cookie) and travels
+with the calls. If the bundle ever stops yielding a token the provider falls back
+to the older iTunes Search API and the status line says `iTunes fallback`.
+
 
 Album art shown in the screenshot comes from Apple's catalog artwork
 (`is1-ssl.mzstatic.com`), the same URLs the search results use.
