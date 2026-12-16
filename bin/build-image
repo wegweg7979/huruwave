@@ -13,24 +13,44 @@ set -euo pipefail
 base="${HURUWAVE_BUILD_IMAGE:-ghcr.io/wegweg7979/hurunagus-hyprland:latest}"
 derived="${HURUWAVE_BUILD_IMAGE_DERIVED:-localhost/huruwave-build:latest}"
 
+# The base is a moving tag: pick up the newest image before deciding anything,
+# or a locally cached copy decides the Qt version this repo builds against.
+if [ "${HURUWAVE_NO_PULL:-}" != "1" ]; then
+  podman pull -q "$base" >/dev/null
+fi
+
 if [ "${HURUWAVE_MILKDROP:-ON}" != "ON" ]; then
   echo "$base"
   exit 0
 fi
 
-if ! podman image exists "$derived" \
-   || ! podman run --rm "$derived" test -e /usr/include/libprojectM/projectM.hpp; then
-  # A base image that already carries the headers needs no derived one.
-  if podman run --rm "$base" test -e /usr/include/libprojectM/projectM.hpp; then
-    echo "$base"
-    exit 0
-  fi
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' EXIT
-  printf 'FROM %s\nRUN dnf install -y --setopt=install_weak_deps=False libprojectM-devel && dnf clean all\n' \
-    "$base" > "$tmp/Containerfile"
-  echo "bin/build-image: deriving $derived (the runtime image has no libprojectM-devel)" >&2
-  podman build -q -t "$derived" -f "$tmp/Containerfile" "$tmp" >/dev/null
+qt_of() {
+  podman run --rm --entrypoint /bin/sh "$1" -c \
+    'rpm -q --qf "%{VERSION}" qt6-qtbase 2>/dev/null' 2>/dev/null || echo "?"
+}
+
+# A cached derived image goes stale the moment the base image is rebuilt with a
+# NEWER Qt: the QML AOT code it generates links Qt_<minor>_PRIVATE_API, which the
+# next minor drops -- and the app then dies with "libQt6Qml.so.6: version
+# `Qt_6.11_PRIVATE_API' not found". Compare the two Qt versions, not just the
+# header, so the derived image is re-derived after every Qt bump.
+if podman image exists "$derived" \
+   && podman run --rm "$derived" test -e /usr/include/libprojectM/projectM.hpp \
+   && [ "$(qt_of "$base")" = "$(qt_of "$derived")" ]; then
+  echo "$derived"
+  exit 0
 fi
+
+# A base image that already carries the headers needs no derived one.
+if podman run --rm "$base" test -e /usr/include/libprojectM/projectM.hpp; then
+  echo "$base"
+  exit 0
+fi
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+printf 'FROM %s\nRUN dnf install -y --setopt=install_weak_deps=False libprojectM-devel && dnf clean all\n' \
+  "$base" > "$tmp/Containerfile"
+echo "bin/build-image: deriving $derived (the runtime image has no libprojectM-devel)" >&2
+podman build -q -t "$derived" -f "$tmp/Containerfile" "$tmp" >/dev/null
 
 echo "$derived"
