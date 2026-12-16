@@ -14,7 +14,7 @@
 %global debug_package %{nil}
 
 Name:           huruwave
-Version:        0.4.2
+Version:        0.4.3
 Release:        1%{?dist}
 Summary:        An Omarchy-native music player: YouTube Music, Apple Music, SoundCloud and local files
 
@@ -143,6 +143,18 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/huruwave.desktop
 %{_datadir}/applications/huruwave.desktop
 
 %changelog
+* Wed Dec 16 2026 wegweg7979 <diode-crumble-0h@icloud.com> - 0.4.3-1
+- Apple Music search now goes through the catalog API the music.apple.com web
+  player itself calls (amp-api.music.apple.com) instead of the iTunes Search
+  endpoint: each song's real album, Apple's own ranking (topResults ordering)
+  and the artwork size template. No account is needed — the developer JWT ships
+  inside the player's JavaScript bundle, scraped once, cached owner-only until
+  shortly before its `exp`, and re-scraped once if the API refuses it. The
+  session's `geo` cookie picks the storefront and Media-User-Token rides along
+  but is dropped on a 401 rather than failing the search. iTunes Search stays
+  as the fallback and the status line says which one served the search.
+- Still the 30 s preview: full tracks remain DRM-protected and play in-window
+  through the web surface (F).
 * Mon Dec 15 2026 wegweg7979 <diode-crumble-0h@icloud.com> - 0.4.2-1
 - The visuals did not follow the window: a resize left projectM drawing at the size
   it was built with, so the presets stayed their original size in the corner (or
