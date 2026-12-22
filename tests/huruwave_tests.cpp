@@ -1367,8 +1367,9 @@ void HuruwaveTests::forwardsSecondLaunchPayloads()
     QVERIFY(SingleInstance::requestRaise(path, payload));
 
     QTRY_COMPARE_WITH_TIMEOUT(urlsSpy.count(), 1, 5000);
-    QCOMPARE(urlsSpy.first().at(0).toStringList(),
-             QStringList{QStringLiteral("file:///a.mp3"), QStringLiteral("https://x.test/watch?v=1")});
+    const QStringList expectedUrls{QStringLiteral("file:///a.mp3"),
+                                   QStringLiteral("https://x.test/watch?v=1")};
+    QCOMPARE(urlsSpy.first().at(0).toStringList(), expectedUrls);
     QTRY_COMPARE_WITH_TIMEOUT(searchSpy.count(), 1, 5000);
     QCOMPARE(searchSpy.first().at(0).toString(), QStringLiteral("boards of canada"));
     QCOMPARE(searchSpy.first().at(1).toString(), QStringLiteral("apple"));

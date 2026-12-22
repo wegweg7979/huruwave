@@ -111,7 +111,7 @@ if(HURUWAVE_APPLE_WEB)
 endif()
 
 include(CheckIPOSupported)
-check_ipo_supported(RESULT huruwave_ipo_ok OUTPUT_VARIABLE huruwave_ipo_error)
+check_ipo_supported(RESULT huruwave_ipo_ok OUTPUT huruwave_ipo_error)
 if(huruwave_ipo_ok AND CMAKE_BUILD_TYPE STREQUAL "Release")
   set_target_properties(huruwave_core huruwave PROPERTIES INTERPROCEDURAL_OPTIMIZATION TRUE)
 endif()
