@@ -14,7 +14,7 @@
 %global debug_package %{nil}
 
 Name:           huruwave
-Version:        0.4.3
+Version:        0.4.4
 Release:        1%{?dist}
 Summary:        An Omarchy-native music player: YouTube Music, Apple Music, SoundCloud and local files
 
@@ -147,6 +147,25 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/huruwave.desktop
 %{_datadir}/applications/huruwave.desktop
 
 %changelog
+* Tue Dec 22 2026 wegweg7979 <diode-crumble-0h@icloud.com> - 0.4.4-1
+- Engine lifecycle, queue semantics, radio, paging and persistence hardened:
+  mpv starts lazily and restarts with backoff after a crash; async pactl and
+  hyprctl resolution; dead parec/cava reporting; yt-dlp gets --no-config and a
+  detected JS runtime.
+- Queue fixes: repeat-one no longer swallows manual Next/Previous, Previous
+  restarts mid-track and walks shuffle history, Space/Play resume an idle or
+  restored queue, mute remembers its level; window shortcuts stay off the Apple
+  surface.
+- Providers: Apple and SoundCloud load-more paging, Apple in-app albums, YouTube
+  Music radio and album rows, cached credentials with 403 re-scrape, yt-dlp
+  supersede and timeout, SoundCloud reply leak fixed, one shared duration
+  formatter, stable MPRIS track ids, atomic 0600 Apple token cache, quoted-#
+  config parsing, 60 s headless timeout.
+- App: a second launch forwards files/search/playlist/Apple URLs to the running
+  window; queue and window placement persist across restarts; 820 px responsive
+  floor; --version; LTO.
+- Build fix: the LTO check used CMake's old check_ipo_supported keyword and the
+  payload-forwarding test tripped the QCOMPARE macro comma.
 * Wed Dec 16 2026 wegweg7979 <diode-crumble-0h@icloud.com> - 0.4.3-1
 - Apple Music search now goes through the catalog API the music.apple.com web
   player itself calls (amp-api.music.apple.com) instead of the iTunes Search
