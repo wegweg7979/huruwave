@@ -14,7 +14,7 @@
 %global debug_package %{nil}
 
 Name:           huruwave
-Version:        0.4.4
+Version:        0.4.5
 Release:        1%{?dist}
 Summary:        An Omarchy-native music player: YouTube Music, Apple Music, SoundCloud and local files
 
