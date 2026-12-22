@@ -31,6 +31,7 @@ bin/test         # the Qt Test binary, offscreen
 ./build/huruwave https://music.youtube.com/watch?v=4CE29HLQSnk      # play a URL
 
 QT_QPA_PLATFORM=offscreen ./build/huruwave --shot /tmp/window.png   # render the window and exit
+./build/huruwave --version                                          # 0.4.3
 ```
 
 `bin/build` writes into `build/`. On Hurunagus it is already installed from its own
@@ -135,16 +136,39 @@ actually loaded.
 The interface is only published when there is a session bus; a box without one loses
 nothing else.
 
+## Radio, albums, paging
+
+When a YouTube Music queue runs out, huruwave fetches that track's radio
+(RDAMVM) and keeps playing instead of stopping dead; right-click a YouTube
+Music row for "Play radio from here" to tack a radio onto the queue at once.
+Apple rows carry their album id and YouTube Music album search results carry a
+playlist id: right-click → "Open album" (or just click an album row) loads the
+album in-app. Apple and SoundCloud searches page with "LOAD MORE RESULTS" at
+the foot of the list; YouTube Music pages by continuation token, which is not
+wired yet, so its footer simply does not offer it.
+
+Previous behaves like a grown-up player: a few seconds in it restarts the
+track, at the start it goes back (through your actual play history under
+shuffle). Manual Next/Previous are never swallowed by repeat-one — that mode
+applies to natural end-of-track only. Space/Play also resume a restored or
+finished queue instead of cycling pause on an idle engine.
+
 ## What it remembers
 
-Volume, the catalog the search box points at, shuffle, repeat and the window's size
-are kept in `~/.local/state/huruwave/state.json` (one JSON document, rewritten
-debounced). `~/.config/huruwave/config.toml` stays read-only on purpose: it holds
-`cookies_from`, which is credential-adjacent, and nothing there is ever written.
+Volume, the catalog the search box points at, shuffle, repeat, the window's
+size and placement (including maximized), and the queue itself with the
+current entry are kept in `~/.local/state/huruwave/state.json` (one JSON
+document, rewritten debounced). A restarted huruwave restores the queue
+paused — press Space to resume where you left off. `~/.config/huruwave/config.toml`
+stays read-only on purpose: it holds `cookies_from`, which is credential-adjacent,
+and nothing there is ever written. The sidebar's REFRESH SESSION re-reads the
+cookie source (and opening the Apple panel re-reads the borrowed Apple jar),
+so signing in in your browser takes effect without a restart.
 
 A second launch (the desktop entry, a file manager, `huruwave <url>`) does not open a
 second window and does not disturb the first: it asks the running instance to come
-forward and exits. Without that, the second instance would remove
+forward, hands it any files/query/playlist/Apple URL it was launched with, and
+exits. Without that, the second instance would remove
 `${XDG_RUNTIME_DIR}/huruwave-mpv.sock` out from under the player you are listening
 to. The headless paths (`--search`, `--playlist`, `--cookies-status`) never start mpv
 at all.

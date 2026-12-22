@@ -17,6 +17,10 @@ Window {
     // The preset name and the track are what the fade-out caption shows.
     property string trackTitle: ""
     property string trackArtist: ""
+    // Play/pause, routed through Main.qml's togglePlayPause (idle-aware).
+    // This window's shortcuts are Window-scoped and Main's are too, so Space
+    // here means exactly one toggle — with application shortcuts both fired.
+    signal playPauseRequested()
 
     width: 1100
     height: 660
@@ -198,7 +202,7 @@ Window {
     Shortcut {
         sequence: "Space"
         context: Qt.WindowShortcut
-        onActivated: Player.togglePause()
+        onActivated: root.playPauseRequested()
     }
     // Clicking the visuals steps the preset, which is the gesture Milkdrop users
     // expect and the only mouse interaction this window needs.

@@ -1,5 +1,7 @@
 #include "applemusic.h"
 
+#include "duration.h"
+
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -48,14 +50,55 @@ QByteArray jsonOrEmpty(const QByteArray &body)
     return body.isEmpty() ? QByteArrayLiteral("{}") : body;
 }
 
-QString formatDuration(qint64 milliseconds)
+QString artworkAt900(const QString &url);
+
+// One amp-api song resource -> the app's track map. Shared by search and
+// album parsing so the two mappings can never drift (they did before: the
+// search mapping carried albumName, a hand-rolled album one would not).
+QVariantMap songTrack(const QJsonObject &song)
 {
-    if (milliseconds <= 0)
-        return {};
-    const qint64 totalSeconds = milliseconds / 1000;
-    return QStringLiteral("%1:%2")
-        .arg(totalSeconds / 60)
-        .arg(totalSeconds % 60, 2, 10, QLatin1Char('0'));
+    const QString id = song.value(QStringLiteral("id")).toString();
+    const QJsonObject attributes = song.value(QStringLiteral("attributes")).toObject();
+
+    // The first preview Apple published is the one that plays; a track with
+    // none is listed but not playable.
+    QString preview;
+    for (const QJsonValue &entry : attributes.value(QStringLiteral("previews")).toArray()) {
+        preview = entry.toObject().value(QStringLiteral("url")).toString();
+        if (!preview.isEmpty())
+            break;
+    }
+
+    // The album this song belongs to (`relationships.albums.data[0]`), which
+    // is what lets a row open its album. Absent on some resources.
+    const QJsonArray albums = song.value(QStringLiteral("relationships"))
+                                  .toObject()
+                                  .value(QStringLiteral("albums"))
+                                  .toObject()
+                                  .value(QStringLiteral("data"))
+                                  .toArray();
+    const QString albumId =
+        albums.isEmpty() ? QString() : albums.first().toObject().value(QStringLiteral("id")).toString();
+
+    QVariantMap track;
+    track.insert(QStringLiteral("id"), id);
+    track.insert(QStringLiteral("title"), attributes.value(QStringLiteral("name")).toString());
+    track.insert(QStringLiteral("artist"), attributes.value(QStringLiteral("artistName")).toString());
+    track.insert(QStringLiteral("album"), attributes.value(QStringLiteral("albumName")).toString());
+    track.insert(QStringLiteral("albumId"), albumId);
+    track.insert(QStringLiteral("duration"),
+                 Duration::fromMilliseconds(
+                     attributes.value(QStringLiteral("durationInMillis")).toVariant().toLongLong()));
+    track.insert(QStringLiteral("thumbnail"),
+                 artworkAt900(attributes.value(QStringLiteral("artwork"))
+                                  .toObject()
+                                  .value(QStringLiteral("url"))
+                                  .toString()));
+    track.insert(QStringLiteral("url"), preview);
+    track.insert(QStringLiteral("playable"), !preview.isEmpty());
+    track.insert(QStringLiteral("webUrl"), attributes.value(QStringLiteral("url")).toString());
+    track.insert(QStringLiteral("source"), QStringLiteral("apple"));
+    return track;
 }
 
 // The iTunes API hands out a URL whose path says 100 px; writing 600 in it is what
@@ -108,13 +151,25 @@ AppleMusic::~AppleMusic()
     }
 }
 
-void AppleMusic::setRegion(const QString &region)
+void AppleMusic::refreshSession()
 {
-    const QString upper = region.toUpper();
-    if (upper.isEmpty() || upper == m_region)
-        return;
-    m_region = upper;
-    emit regionChanged();
+    // Re-read the borrowed jar: the user may have signed in (or out) in their
+    // browser since launch. Clearing first means a jar that no longer carries
+    // a session stops sending the old token.
+    m_mediaUserToken.clear();
+    useSession(AppleSession::readNetscapeFile(AppleSession::defaultPath()));
+}
+
+void AppleMusic::abortPending()
+{
+    for (QNetworkReply **slot : {&m_searchReply, &m_pageReply, &m_bundleReply}) {
+        if (!*slot)
+            continue;
+        (*slot)->disconnect(this);
+        (*slot)->abort();
+        (*slot)->deleteLater();
+        *slot = nullptr;
+    }
 }
 
 void AppleMusic::useSession(const AppleSession::Jar &jar)
@@ -140,6 +195,7 @@ void AppleMusic::fail(const QString &message)
 {
     m_lastError = message;
     m_pendingQuery.clear();
+    m_pendingAlbumId.clear();
     emit busyChanged();
     emit lastErrorChanged();
     emit failed(message);
@@ -157,40 +213,10 @@ QVariantList AppleMusic::parseSearch(const QByteArray &json)
     QHash<QString, QVariantMap> byId;
     QStringList dataOrder;
     for (const QJsonValue &value : songs) {
-        const QJsonObject song = value.toObject();
-        const QString id = song.value(QStringLiteral("id")).toString();
-        const QJsonObject attributes = song.value(QStringLiteral("attributes")).toObject();
-        const QString title = attributes.value(QStringLiteral("name")).toString();
-        if (id.isEmpty() || title.isEmpty())
+        const QVariantMap track = songTrack(value.toObject());
+        const QString id = track.value(QStringLiteral("id")).toString();
+        if (id.isEmpty() || track.value(QStringLiteral("title")).toString().isEmpty())
             continue;  // a resource without a name is not a row
-
-        // The first preview Apple published is the one that plays; a track with
-        // none is listed but not playable.
-        QString preview;
-        for (const QJsonValue &entry : attributes.value(QStringLiteral("previews")).toArray()) {
-            preview = entry.toObject().value(QStringLiteral("url")).toString();
-            if (!preview.isEmpty())
-                break;
-        }
-
-        QVariantMap track;
-        track.insert(QStringLiteral("id"), id);
-        track.insert(QStringLiteral("title"), title);
-        track.insert(QStringLiteral("artist"),
-                     attributes.value(QStringLiteral("artistName")).toString());
-        track.insert(QStringLiteral("album"), attributes.value(QStringLiteral("albumName")).toString());
-        track.insert(QStringLiteral("duration"),
-                     formatDuration(
-                         attributes.value(QStringLiteral("durationInMillis")).toVariant().toLongLong()));
-        track.insert(QStringLiteral("thumbnail"),
-                     artworkAt900(attributes.value(QStringLiteral("artwork"))
-                                      .toObject()
-                                      .value(QStringLiteral("url"))
-                                      .toString()));
-        track.insert(QStringLiteral("url"), preview);
-        track.insert(QStringLiteral("playable"), !preview.isEmpty());
-        track.insert(QStringLiteral("webUrl"), attributes.value(QStringLiteral("url")).toString());
-        track.insert(QStringLiteral("source"), QStringLiteral("apple"));
 
         if (!byId.contains(id))
             dataOrder.append(id);
@@ -226,6 +252,47 @@ QVariantList AppleMusic::parseSearch(const QByteArray &json)
     return tracks;
 }
 
+QVariantList AppleMusic::parseAlbum(const QByteArray &json)
+{
+    const QJsonObject root = QJsonDocument::fromJson(jsonOrEmpty(json)).object();
+    const QJsonArray data = root.value(QStringLiteral("data")).toArray();
+    if (data.isEmpty())
+        return {};
+
+    const QJsonObject album = data.first().toObject();
+    const QString albumId = album.value(QStringLiteral("id")).toString();
+    const QJsonObject albumAttributes = album.value(QStringLiteral("attributes")).toObject();
+    const QString albumName = albumAttributes.value(QStringLiteral("name")).toString();
+    const QString albumArtwork = artworkAt900(albumAttributes.value(QStringLiteral("artwork"))
+                                                  .toObject()
+                                                  .value(QStringLiteral("url"))
+                                                  .toString());
+
+    const QJsonArray tracks = album.value(QStringLiteral("relationships"))
+                                      .toObject()
+                                      .value(QStringLiteral("tracks"))
+                                      .toObject()
+                                      .value(QStringLiteral("data"))
+                                      .toArray();
+
+    QVariantList out;
+    for (const QJsonValue &value : tracks) {
+        QVariantMap track = songTrack(value.toObject());
+        if (track.value(QStringLiteral("title")).toString().isEmpty())
+            continue;
+        // The album resource is the authority for its own songs; a song that
+        // arrives without album/artwork of its own inherits the album's.
+        if (track.value(QStringLiteral("album")).toString().isEmpty())
+            track.insert(QStringLiteral("album"), albumName);
+        if (track.value(QStringLiteral("albumId")).toString().isEmpty())
+            track.insert(QStringLiteral("albumId"), albumId);
+        if (track.value(QStringLiteral("thumbnail")).toString().isEmpty())
+            track.insert(QStringLiteral("thumbnail"), albumArtwork);
+        out.append(track);
+    }
+    return out;
+}
+
 QVariantList AppleMusic::parseResults(const QByteArray &json)
 {
     const QJsonObject root = QJsonDocument::fromJson(jsonOrEmpty(json)).object();
@@ -247,8 +314,11 @@ QVariantList AppleMusic::parseResults(const QByteArray &json)
         track.insert(QStringLiteral("title"), title);
         track.insert(QStringLiteral("artist"), song.value(QStringLiteral("artistName")).toString());
         track.insert(QStringLiteral("album"), song.value(QStringLiteral("collectionName")).toString());
+        track.insert(QStringLiteral("albumId"),
+                     QString::number(song.value(QStringLiteral("collectionId")).toVariant().toLongLong()));
         track.insert(QStringLiteral("duration"),
-                     formatDuration(song.value(QStringLiteral("trackTimeMillis")).toVariant().toLongLong()));
+                     Duration::fromMilliseconds(
+                         song.value(QStringLiteral("trackTimeMillis")).toVariant().toLongLong()));
         track.insert(QStringLiteral("thumbnail"),
                      artworkAt600(song.value(QStringLiteral("artworkUrl100")).toString()));
         // A preview is what makes an Apple row playable at all, so `url` is the
@@ -281,17 +351,17 @@ void AppleMusic::search(const QString &query)
         return;
     // Supersede a running search, scrape included: typing another query must
     // search, not report that the previous one is still running.
-    for (QNetworkReply **slot : {&m_searchReply, &m_pageReply, &m_bundleReply}) {
-        if (!*slot)
-            continue;
-        (*slot)->disconnect(this);
-        (*slot)->abort();
-        (*slot)->deleteLater();
-        *slot = nullptr;
-    }
+    abortPending();
+    m_mode = PendingMode::Search;
     m_pendingQuery = trimmed;
+    m_pendingAlbumId.clear();
+    m_searchOffset = 0;
     m_retriedToken = false;
     m_retriedSession = false;
+    // A session refused by an earlier query must not stay refused for the
+    // process lifetime (m_sendSession was never reset, so one 401 silently
+    // disabled the session header until restart).
+    m_sendSession = true;
     m_lastError.clear();
     emit lastErrorChanged();
 
@@ -301,6 +371,55 @@ void AppleMusic::search(const QString &query)
     }
     if (AppleToken::loadCached(m_tokenCachePath, AppleToken::nowSeconds(), m_token)) {
         requestSearch();
+        return;
+    }
+    m_token = {};
+    fetchDeveloperToken();
+}
+
+void AppleMusic::loadMore()
+{
+    if (busy() || m_pendingQuery.isEmpty() || m_mode != PendingMode::Search)
+        return;
+    m_searchOffset += kResultLimit;
+    m_retriedToken = false;
+    m_retriedSession = false;
+    m_sendSession = true;
+
+    if (m_token.isValid() && AppleToken::fresh(m_token.exp, AppleToken::nowSeconds())) {
+        requestSearch();
+        return;
+    }
+    if (AppleToken::loadCached(m_tokenCachePath, AppleToken::nowSeconds(), m_token)) {
+        requestSearch();
+        return;
+    }
+    m_token = {};
+    fetchDeveloperToken();
+}
+
+void AppleMusic::loadAlbum(const QString &albumId)
+{
+    const QString trimmed = albumId.trimmed();
+    if (trimmed.isEmpty())
+        return;
+    abortPending();
+    m_mode = PendingMode::Album;
+    m_pendingAlbumId = trimmed;
+    m_pendingQuery.clear();
+    m_searchOffset = 0;
+    m_retriedToken = false;
+    m_retriedSession = false;
+    m_sendSession = true;
+    m_lastError.clear();
+    emit lastErrorChanged();
+
+    if (m_token.isValid() && AppleToken::fresh(m_token.exp, AppleToken::nowSeconds())) {
+        requestAlbum();
+        return;
+    }
+    if (AppleToken::loadCached(m_tokenCachePath, AppleToken::nowSeconds(), m_token)) {
+        requestAlbum();
         return;
     }
     m_token = {};
@@ -358,6 +477,14 @@ void AppleMusic::fetchBundle(const QString &path)
         m_token.jwt = jwt;
         m_token.exp = exp;
         AppleToken::saveCached(m_tokenCachePath, m_token);
+        if (m_mode == PendingMode::Album) {
+            if (m_pendingAlbumId.isEmpty()) {
+                emit busyChanged();
+                return;
+            }
+            requestAlbum();
+            return;
+        }
         if (m_pendingQuery.isEmpty()) {
             emit busyChanged();
             return;
@@ -377,7 +504,52 @@ void AppleMusic::fallBackToItunes(const QString &why)
     }
     m_lastError = why;
     emit lastErrorChanged();
-    requestItunesSearch();
+    if (m_mode == PendingMode::Album)
+        requestItunesAlbum();
+    else
+        requestItunesSearch();
+}
+
+void AppleMusic::applyCatalogHeaders(QNetworkRequest &request) const
+{
+    request.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(browserAgent()));
+    request.setRawHeader("Authorization", "Bearer " + m_token.jwt);
+    request.setRawHeader("Origin", "https://music.apple.com");
+    request.setRawHeader("Referer", "https://music.apple.com/");
+    request.setRawHeader("Accept", "application/json");
+    if (sendSession())
+        request.setRawHeader("Media-User-Token", m_mediaUserToken.toUtf8());
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                         QNetworkRequest::NoLessSafeRedirectPolicy);
+    request.setTransferTimeout(kSearchTimeoutMs);
+}
+
+bool AppleMusic::handleAuthRetry(int status)
+{
+    const auto redispatch = [this] {
+        if (m_mode == PendingMode::Album)
+            requestAlbum();
+        else
+            requestSearch();
+    };
+    // A refused SESSION must never take catalog access with it: retry once
+    // without the header, keeping a token that is probably fine.
+    if (status == 401 && sendSession() && !m_retriedSession) {
+        m_retriedSession = true;
+        m_sendSession = false;
+        redispatch();
+        return true;
+    }
+    // A refused token is the one failure worth retrying by itself: the player
+    // redeploys and its bundle then carries a new JWT.
+    if (status == 401 && !m_retriedToken) {
+        m_retriedToken = true;
+        AppleToken::forgetCached(m_tokenCachePath);
+        m_token = {};
+        fetchDeveloperToken();
+        return true;
+    }
+    return false;
 }
 
 void AppleMusic::requestSearch()
@@ -397,19 +569,12 @@ void AppleMusic::requestSearch()
     // the include a hit carries a title and nothing to tell two versions apart.
     query.addQueryItem(QStringLiteral("with"), QStringLiteral("topResults"));
     query.addQueryItem(QStringLiteral("include[songs]"), QStringLiteral("albums,artists"));
+    if (m_searchOffset > 0)
+        query.addQueryItem(QStringLiteral("offset"), QString::number(m_searchOffset));
     url.setQuery(query);
 
     QNetworkRequest request{url};
-    request.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(browserAgent()));
-    request.setRawHeader("Authorization", "Bearer " + m_token.jwt);
-    request.setRawHeader("Origin", "https://music.apple.com");
-    request.setRawHeader("Referer", "https://music.apple.com/");
-    request.setRawHeader("Accept", "application/json");
-    if (sendSession())
-        request.setRawHeader("Media-User-Token", m_mediaUserToken.toUtf8());
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
-                         QNetworkRequest::NoLessSafeRedirectPolicy);
-    request.setTransferTimeout(kSearchTimeoutMs);
+    applyCatalogHeaders(request);
 
     m_searchReply = m_network.get(request);
     emit busyChanged();
@@ -431,23 +596,8 @@ void AppleMusic::finishSearch(QNetworkReply *reply)
     const int retryAfter = reply->rawHeader("Retry-After").toInt();
     reply->deleteLater();
 
-    // A refused SESSION must never take catalog search with it: retry once without
-    // the header, keeping a token that is probably fine.
-    if (status == 401 && sendSession() && !m_retriedSession) {
-        m_retriedSession = true;
-        m_sendSession = false;
-        requestSearch();
+    if (handleAuthRetry(status))
         return;
-    }
-    // A refused token is the one failure worth retrying by itself: the player
-    // redeploys and its bundle then carries a new JWT.
-    if (status == 401 && !m_retriedToken) {
-        m_retriedToken = true;
-        AppleToken::forgetCached(m_tokenCachePath);
-        m_token = {};
-        fetchDeveloperToken();
-        return;
-    }
     if (networkError || status >= 400) {
         QString reason = status > 0 ? QStringLiteral("HTTP %1").arg(status) : errorString;
         const QString detail = apiErrorDetail(body);
@@ -464,8 +614,67 @@ void AppleMusic::finishSearch(QNetworkReply *reply)
         fail(tr("Apple Music returned nothing for \"%1\"").arg(m_pendingQuery));
         return;
     }
+    // m_pendingQuery intentionally kept: loadMore() pages the same search.
+    // (SoundCloud and YTM keep theirs the same way; fail() clears it.)
     m_lastError.clear();
-    m_pendingQuery.clear();
+    emit lastErrorChanged();
+    emit busyChanged();
+    emit tracksReady(tracks);
+}
+
+void AppleMusic::requestAlbum()
+{
+    if (m_transport != QLatin1String("web")) {
+        m_transport = QStringLiteral("web");
+        emit transportChanged();
+    }
+
+    QUrl url(QString::fromLatin1(kApiBase) + QStringLiteral("/v1/catalog/") + storefront()
+             + QStringLiteral("/albums/") + m_pendingAlbumId);
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("include"), QStringLiteral("tracks"));
+    url.setQuery(query);
+
+    QNetworkRequest request{url};
+    applyCatalogHeaders(request);
+
+    m_searchReply = m_network.get(request);
+    emit busyChanged();
+    QNetworkReply *const reply = m_searchReply;
+    connect(m_searchReply, &QNetworkReply::finished, this, [this, reply] {
+        if (reply != m_searchReply)
+            return;
+        m_searchReply = nullptr;
+        finishAlbum(reply);
+    });
+}
+
+void AppleMusic::finishAlbum(QNetworkReply *reply)
+{
+    const QByteArray body = reply->readAll();
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const bool networkError = reply->error() != QNetworkReply::NoError;
+    const QString errorString = reply->errorString();
+    reply->deleteLater();
+
+    if (handleAuthRetry(status))
+        return;
+    if (networkError || status >= 400) {
+        QString reason = status > 0 ? QStringLiteral("HTTP %1").arg(status) : errorString;
+        const QString detail = apiErrorDetail(body);
+        if (!detail.isEmpty())
+            reason += QStringLiteral(" — ") + detail;
+        fail(tr("Apple Music album failed: %1").arg(reason));
+        return;
+    }
+
+    const QVariantList tracks = parseAlbum(body);
+    if (tracks.isEmpty()) {
+        fail(tr("Apple Music returned no tracks for that album"));
+        return;
+    }
+    m_pendingAlbumId.clear();
+    m_lastError.clear();
     emit lastErrorChanged();
     emit busyChanged();
     emit tracksReady(tracks);
@@ -480,14 +689,46 @@ void AppleMusic::requestItunesSearch()
     params.addQueryItem(QStringLiteral("entity"), QStringLiteral("song"));
     params.addQueryItem(QStringLiteral("limit"), QString::number(kResultLimit));
     params.addQueryItem(QStringLiteral("country"), m_region);
+    if (m_searchOffset > 0)
+        params.addQueryItem(QStringLiteral("offset"), QString::number(m_searchOffset));
     url.setQuery(params);
 
     QNetworkRequest request{url};
-    request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("huruwave/0.1 (+Qt)"));
+    request.setHeader(QNetworkRequest::UserAgentHeader,
+                      QStringLiteral("huruwave/%1 (+Qt)").arg(QStringLiteral(HURUWAVE_VERSION)));
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::NoLessSafeRedirectPolicy);
     // Same ceiling the catalog call uses: a hung connection must show up as a
     // failure in the status line, not as a search that never returns.
+    request.setTransferTimeout(kSearchTimeoutMs);
+
+    m_searchReply = m_network.get(request);
+    emit busyChanged();
+    QNetworkReply *const reply = m_searchReply;
+    connect(m_searchReply, &QNetworkReply::finished, this, [this, reply] {
+        if (reply != m_searchReply)
+            return;
+        m_searchReply = nullptr;
+        finishItunesSearch(reply);
+    });
+}
+
+void AppleMusic::requestItunesAlbum()
+{
+    // iTunes lookup by album id: the collection row is skipped by
+    // parseResults(), its songs are the album.
+    QUrl url(QStringLiteral("https://itunes.apple.com/lookup"));
+    QUrlQuery params;
+    params.addQueryItem(QStringLiteral("id"), m_pendingAlbumId);
+    params.addQueryItem(QStringLiteral("entity"), QStringLiteral("song"));
+    params.addQueryItem(QStringLiteral("country"), m_region);
+    url.setQuery(params);
+
+    QNetworkRequest request{url};
+    request.setHeader(QNetworkRequest::UserAgentHeader,
+                      QStringLiteral("huruwave/%1 (+Qt)").arg(QStringLiteral(HURUWAVE_VERSION)));
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                         QNetworkRequest::NoLessSafeRedirectPolicy);
     request.setTransferTimeout(kSearchTimeoutMs);
 
     m_searchReply = m_network.get(request);
@@ -508,16 +749,21 @@ void AppleMusic::finishItunesSearch(QNetworkReply *reply)
     const QString errorString = reply->errorString();
     reply->deleteLater();
 
+    const bool album = m_mode == PendingMode::Album;
     if (failed) {
-        fail(tr("Apple Music search failed: %1").arg(errorString));
+        fail(album ? tr("Apple Music album failed: %1").arg(errorString)
+                   : tr("Apple Music search failed: %1").arg(errorString));
         return;
     }
     const QVariantList tracks = parseResults(body);
     if (tracks.isEmpty()) {
-        fail(tr("Apple Music returned nothing for \"%1\"").arg(m_pendingQuery));
+        fail(album ? tr("Apple Music returned no tracks for that album")
+                   : tr("Apple Music returned nothing for \"%1\"").arg(m_pendingQuery));
         return;
     }
-    m_pendingQuery.clear();
+    // Pending query kept for loadMore(), as in finishSearch().
+    if (album)
+        m_pendingAlbumId.clear();
     emit busyChanged();
     emit tracksReady(tracks);
 }

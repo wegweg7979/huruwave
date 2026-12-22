@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
-project(huruwave LANGUAGES CXX)
+# Keep in step with rpm/huruwave.spec's Version: (the spec drives the package,
+# this drives --version and the iTunes fallback's User-Agent).
+project(huruwave VERSION 0.4.3 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -13,7 +15,9 @@ endif()
 # playback goes through mpv, so linking it would add a build dependency (and on
 # Fedora a -devel package) for nothing. DBus is MPRIS, which is how the desktop's
 # own media widget and the media keys find the player at all.
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Test DBus)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network DBus)
+# Qt6::Test is found below, only inside the testing block: production builds
+# should not need the test component installed.
 
 # Everything but main.cpp is compiled into a static library so the tests can
 # link the same code the app runs.
@@ -24,6 +28,7 @@ target_include_directories(huruwave_core PUBLIC src)
 target_link_libraries(huruwave_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Network Qt6::DBus)
 target_compile_options(huruwave_core PUBLIC -Wall -Wextra)
+target_compile_definitions(huruwave_core PUBLIC "HURUWAVE_VERSION=\"${PROJECT_VERSION}\"")
 
 # The QML is compiled at BUILD time (qt_add_qml_module → qmlcachegen) instead of at
 # the first run. Speed is the smaller half of why: Qt keeps QML compiled at runtime
@@ -105,7 +110,14 @@ if(HURUWAVE_APPLE_WEB)
   target_compile_definitions(huruwave PRIVATE HURUWAVE_APPLE_WEB=1)
 endif()
 
+include(CheckIPOSupported)
+check_ipo_supported(RESULT huruwave_ipo_ok OUTPUT_VARIABLE huruwave_ipo_error)
+if(huruwave_ipo_ok AND CMAKE_BUILD_TYPE STREQUAL "Release")
+  set_target_properties(huruwave_core huruwave PROPERTIES INTERPROCEDURAL_OPTIMIZATION TRUE)
+endif()
+
 enable_testing()
+find_package(Qt6 REQUIRED COMPONENTS Test)
 add_executable(huruwave_tests tests/huruwave_tests.cpp)
 target_link_libraries(huruwave_tests PRIVATE huruwave_core Qt6::Test)
 target_compile_options(huruwave_tests PRIVATE -Wno-psabi)

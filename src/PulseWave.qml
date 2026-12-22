@@ -3,9 +3,11 @@ import QtQuick
 // The spectrum bars in the now-playing panel.
 //
 // Real data when cava is running -- `values` are band levels, 0..1, low
-// frequency first, arriving about 30 times a second from the Visualizer -- and
-// the synthetic animation this panel started life with when it is not, so the
-// panel never looks dead on a box where cava is missing or failed to start.
+// frequency first, arriving about 15 times a second from the Visualizer (the
+// rate cava.conf is generated with; halved from the first design because every
+// frame repaints the window) -- and the synthetic animation this panel started
+// life with when it is not, so the panel never looks dead on a box where cava
+// is missing or failed to start. The fallback timer matches at ~15 fps.
 Item {
     id: wave
 
@@ -24,7 +26,7 @@ Item {
         // Analyser frames drive their own repaint (they arrive by themselves);
         // the timer exists only for the fallback, which has to generate motion.
         Timer {
-            interval: 50
+            interval: 66
             running: wave.playing && !wave.analysing
             repeat: true
             onTriggered: canvas.requestPaint()

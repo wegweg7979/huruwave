@@ -9,6 +9,9 @@
 #include <QRegularExpression>
 #include <QStandardPaths>
 
+#include <fcntl.h>
+#include <unistd.h>
+
 namespace {
 
 const char *kWebPlayIssuer = "AMPWebPlay";
@@ -129,15 +132,30 @@ bool AppleToken::saveCached(const QString &path, const Token &token)
     root.insert(QStringLiteral("token"), QString::fromLatin1(token.jwt));
     root.insert(QStringLiteral("exp"), static_cast<double>(token.exp));
 
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+    // Owner-only from the moment it exists, and atomic: this is a bearer token
+    // for an Apple-hosted API, not a preference. QFile::open() creates with
+    // umask perms and a chmod afterwards leaves a briefly world-readable
+    // window, so create the temp file with POSIX open(O_CREAT, 0600) and
+    // rename it over the target (rename is atomic on the same filesystem).
+    const QString tempPath = path + QStringLiteral(".tmp") + QString::number(::getpid());
+    const int fd = ::open(tempPath.toUtf8().constData(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0)
         return false;
-    // Owner-only from the moment it exists: this is a bearer token for an
-    // Apple-hosted API, not a preference.
-    file.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+
+    QFile file;
+    if (!file.open(fd, QIODevice::WriteOnly)) {
+        // On failure QFile may or may not have taken the fd; leaking it on
+        // this rare path beats a double-close racing an unrelated fd reuse.
+        QFile::remove(tempPath);
+        return false;
+    }
     const bool written = file.write(QJsonDocument(root).toJson(QJsonDocument::Compact)) > 0;
     file.close();
-    return written;
+    if (!written || !QFile::rename(tempPath, path)) {
+        QFile::remove(tempPath);
+        return false;
+    }
+    return true;
 }
 
 void AppleToken::forgetCached(const QString &path)

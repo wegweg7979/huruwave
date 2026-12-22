@@ -4,6 +4,7 @@
 
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
+#include <QCryptographicHash>
 #include <QDebug>
 #include <QStringList>
 #include <QVariant>
@@ -275,10 +276,13 @@ QDBusObjectPath Mpris::trackIdFor(const QString &url)
 {
     if (url.isEmpty())
         return QDBusObjectPath(kNoTrack);
-    // A stable id per entry: the same URL gives the same path across runs, which
-    // is what a client compares when it re-reads metadata.
-    return QDBusObjectPath(
-        QStringLiteral("/org/huruwave/track/%1").arg(static_cast<qulonglong>(qHash(url)), 0, 16));
+    // A stable id per entry: the same URL gives the same path across runs,
+    // which is what a client compares when it re-reads metadata. (qHash does
+    // NOT give this — Qt seeds it per process — and its 32 bits collide far
+    // sooner than the 64 bits of SHA-256 used here.)
+    const QByteArray digest = QCryptographicHash::hash(url.toUtf8(), QCryptographicHash::Sha256);
+    return QDBusObjectPath(QStringLiteral("/org/huruwave/track/%1")
+                               .arg(QString::fromLatin1(digest.toHex().left(16))));
 }
 
 QVariantMap Mpris::buildMetadata(const QString &title, const QString &artist,

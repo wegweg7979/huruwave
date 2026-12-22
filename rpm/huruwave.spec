@@ -74,6 +74,10 @@ Requires:       qt6-qtwebengine
 # to the synthetic animation rather than going blank, so it is a Recommends and
 # not a Requires (the hurunagus images install it themselves).
 Recommends:     cava
+# YouTube's JS-challenge solver needs a JS runtime for yt-dlp (mpv side). The
+# player detects deno, then node, at engine start; recommend deno (yt-dlp's
+# preference) rather than hard-requiring either.
+Recommends:     deno
 
 %description
 huruwave plays music from four places in one window that follows the desktop

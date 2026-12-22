@@ -1,5 +1,7 @@
 #include "soundcloud.h"
 
+#include "duration.h"
+
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -29,18 +31,8 @@ constexpr int kClientIdMaxAgeDays = 7;
 
 constexpr int kResultLimit = 20;
 
-QString formatMilliseconds(qint64 milliseconds)
-{
-    if (milliseconds <= 0)
-        return {};
-    const qint64 seconds = milliseconds / 1000;
-    if (seconds >= 3600)
-        return QStringLiteral("%1:%2:%3")
-            .arg(seconds / 3600)
-            .arg((seconds / 60) % 60, 2, 10, QLatin1Char('0'))
-            .arg(seconds % 60, 2, 10, QLatin1Char('0'));
-    return QStringLiteral("%1:%2").arg(seconds / 60).arg(seconds % 60, 2, 10, QLatin1Char('0'));
-}
+// Durations go through Duration::fromMilliseconds (duration.h) — the shared
+// formatter all three providers now use.
 
 // The API hands out artwork at 100 px ("-large"); its own thumbnails go up to
 // 500 px by name, which is what the now-playing panel draws at.
@@ -81,17 +73,23 @@ SoundCloud::SoundCloud(QObject *parent, const QString &cachePath)
 
 SoundCloud::~SoundCloud()
 {
-    // The manager owns its replies, so aborting is enough to stop a request from
-    // landing in a handler whose members are being torn down.
-    for (QNetworkReply *reply : {m_homeReply, m_assetReply, m_searchReply}) {
-        if (!reply)
-            continue;
-        reply->disconnect(this);
-        reply->abort();
-    }
-    m_homeReply = nullptr;
-    m_assetReply = nullptr;
-    m_searchReply = nullptr;
+    abortReply(m_homeReply);
+    abortReply(m_assetReply);
+    abortReply(m_searchReply);
+}
+
+void SoundCloud::abortReply(QNetworkReply *&slot)
+{
+    // disconnect + abort + deleteLater, always together. The old search()
+    // simply overwrote the pointer: the orphaned reply kept running, its
+    // handler returned early on the pointer guard without deleteLater(), and
+    // replies accumulated under the manager for the life of the process.
+    if (!slot)
+        return;
+    slot->disconnect(this);
+    slot->abort();
+    slot->deleteLater();
+    slot = nullptr;
 }
 
 QString SoundCloud::parseClientId(const QByteArray &javascript)
@@ -147,7 +145,8 @@ QVariantList SoundCloud::parseSearch(const QByteArray &json)
                          .value(QStringLiteral("album_title"))
                          .toString());
         track.insert(QStringLiteral("duration"),
-                     formatMilliseconds(song.value(QStringLiteral("duration")).toVariant().toLongLong()));
+                     Duration::fromMilliseconds(
+                         song.value(QStringLiteral("duration")).toVariant().toLongLong()));
         track.insert(QStringLiteral("thumbnail"),
                      artworkAt500(song.value(QStringLiteral("artwork_url")).toString()));
         // The row plays its permalink through mpv (yt-dlp resolves it), and a
@@ -222,7 +221,13 @@ void SoundCloud::search(const QString &query)
     const QString trimmed = query.trimmed();
     if (trimmed.isEmpty())
         return;
+    // Supersede everything in flight, crawl included (AppleMusic does the
+    // same): a second Enter must search, not race the first crawl.
+    abortReply(m_homeReply);
+    abortReply(m_assetReply);
+    abortReply(m_searchReply);
     m_pendingQuery = trimmed;
+    m_searchOffset = 0;
     m_retriedAuth = false;
     emit busyChanged();
     if (!m_clientId.isEmpty() || loadCachedClientId())
@@ -231,8 +236,20 @@ void SoundCloud::search(const QString &query)
         fetchClientId(false);
 }
 
+void SoundCloud::loadMore()
+{
+    if (busy() || m_pendingQuery.isEmpty())
+        return;
+    m_searchOffset += kResultLimit;
+    m_retriedAuth = false;
+    emit busyChanged();
+    requestSearch();
+}
+
 void SoundCloud::fetchClientId(bool afterRefusal)
 {
+    abortReply(m_homeReply);
+    abortReply(m_assetReply);
     m_retriedAuth = afterRefusal;
     m_scripts.clear();
     m_homeReply = get(QUrl(kHome));
@@ -297,8 +314,11 @@ void SoundCloud::requestSearch()
     query.addQueryItem(QStringLiteral("client_id"), m_clientId);
     query.addQueryItem(QStringLiteral("limit"), QString::number(kResultLimit));
     query.addQueryItem(QStringLiteral("app_locale"), QStringLiteral("en"));
+    if (m_searchOffset > 0)
+        query.addQueryItem(QStringLiteral("offset"), QString::number(m_searchOffset));
     url.setQuery(query);
 
+    abortReply(m_searchReply);
     m_searchReply = get(url);
     QNetworkReply *const reply = m_searchReply;
     connect(reply, &QNetworkReply::finished, this, [this, reply] {

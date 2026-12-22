@@ -4,6 +4,7 @@
 
 #include <QCommandLineOption>
 #include <QCommandLineParser>
+#include <QDebug>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QIcon>
@@ -103,6 +104,14 @@ int runHeadless(Provider &provider, const std::function<void(Provider &)> &launc
 
     // Ask once the event loop is running, so the reply has somewhere to reply to.
     QTimer::singleShot(0, &provider, [&provider, &launch] { launch(provider); });
+    // A headless run is driven from scripts/agents; a provider that never
+    // answers (stalled crawl, hung connection past its transfer timeouts)
+    // must fail in bounded time, not hang the caller forever.
+    QTimer::singleShot(60000, &provider, [&exitCode] {
+        QTextStream(stderr) << "error: search timed out after 60 s" << Qt::endl;
+        exitCode = 1;
+        QCoreApplication::quit();
+    });
     QCoreApplication::exec();
     return exitCode;
 }
@@ -155,6 +164,7 @@ int main(int argc, char *argv[])
     QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("huruwave"));
     app.setApplicationDisplayName(QStringLiteral("huruwave"));
+    app.setApplicationVersion(QStringLiteral(HURUWAVE_VERSION));
     app.setOrganizationName(QStringLiteral("hurunagus"));
 
     // Ties the Wayland app_id to huruwave.desktop so the compositor and the
@@ -165,6 +175,7 @@ int main(int argc, char *argv[])
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("An Omarchy-native music player."));
     parser.addHelpOption();
+    parser.addVersionOption();
     QCommandLineOption searchOption({QStringLiteral("s"), QStringLiteral("search")},
                                    QStringLiteral("search and print the results"), QStringLiteral("query"));
     QCommandLineOption providerOption(QStringLiteral("provider"),
@@ -234,13 +245,18 @@ int main(int argc, char *argv[])
     apple.useSession(appleSession);
     SoundCloud soundcloud;
 
-    // The cookie source is decided once. The providers resolve it themselves for
-    // their own HTTP calls; mpv is given the same one below, because it plays the
-    // YouTube Music URLs itself through yt-dlp.
-    QString kind;
-    const QString source = YtMusic::resolveCookieSource(&kind);
+    // The cookie source is decided once — by the YtMusic provider at
+    // construction, and reused here for mpv (which plays the YouTube Music URLs
+    // itself through yt-dlp). The old code resolved it a second time here,
+    // re-reading the config, the cookie file and the Firefox profiles for the
+    // same answer the provider already had. --cookies-status resolves fresh
+    // below, since it is a question about the machine, not about this process.
+    QString kind = provider.cookieKind();
+    QString source = provider.cookieSource();
 
     if (parser.isSet(cookiesStatusOption)) {
+        kind.clear();
+        source = YtMusic::resolveCookieSource(&kind);
         const QString status = YtMusic::describeCookieSource(source, kind);
         QTextStream(stdout) << "source: " << (source.isEmpty() ? QStringLiteral("(none)") : source)
                             << Qt::endl
@@ -313,8 +329,60 @@ int main(int argc, char *argv[])
     // recreates the mpv socket on the way in, which pulls it out from under the
     // instance the user is listening in. So a second launch asks the first to come
     // forward and exits before anything is built.
+    //
+    // `huruwave <file>` (a file manager dropping several, the desktop entry's
+    // %U) plays straight away, which makes testing and desktop-file launching
+    // do the obvious thing. Every playable positional is collected, not just
+    // the first (the old code silently dropped the rest), and a positional
+    // that is neither a URL nor an existing file says so instead of opening
+    // an idle window. Collected here, before the single-instance check, so a
+    // second launch can forward them to the running window.
+    const QStringList positional = parser.positionalArguments();
+    QStringList playableUrls;
+    for (const QString &arg : positional) {
+        if (arg.startsWith(QStringLiteral("http"))) {
+            playableUrls.append(arg);
+        } else if (QFileInfo::exists(arg)) {
+            playableUrls.append(QUrl::fromLocalFile(QFileInfo(arg).absoluteFilePath()).toString());
+        } else {
+            qWarning("huruwave: ignoring %s (not a URL, no such file)", qUtf8Printable(arg));
+        }
+    }
+    const QString playable = playableUrls.value(0);
+    const QString appleWebUrl = parser.value(appleWebOption).trimmed();
+
+    // What a losing second launch hands the running window, so that launching
+    // with a file/query/playlist while huruwave is already up does that thing
+    // instead of merely raising the window and discarding the request (the
+    // old behaviour). Wire format: singleinstance.cpp.
+    QByteArray forwardPayload = QByteArrayLiteral("raise\n");
+    if (!playableUrls.isEmpty()) {
+        forwardPayload.append("urls\t");
+        forwardPayload.append(playableUrls.join(QLatin1Char('\t')).toUtf8());
+        forwardPayload.append("\n");
+    }
+    if (!query.isEmpty()) {
+        forwardPayload.append("search\t");
+        forwardPayload.append(query.toUtf8());
+        if (providerGiven) {
+            forwardPayload.append("\t");
+            forwardPayload.append(providerName.toUtf8());
+        }
+        forwardPayload.append("\n");
+    }
+    if (!playlist.isEmpty()) {
+        forwardPayload.append("playlist\t");
+        forwardPayload.append(playlist.toUtf8());
+        forwardPayload.append("\n");
+    }
+    if (!appleWebUrl.isEmpty()) {
+        forwardPayload.append("appleweb\t");
+        forwardPayload.append(appleWebUrl.toUtf8());
+        forwardPayload.append("\n");
+    }
+
     SingleInstance instance;
-    if (!instance.listen()) {
+    if (!instance.listen(forwardPayload)) {
         qInfo("huruwave: already running — asked the window to come forward");
         return 0;
     }
@@ -332,30 +400,25 @@ int main(int argc, char *argv[])
     else
         player.setCookieSource({}, source);
 
-    // The volume the user left is set before the window draws, so the transport
-    // readout and mpv agree from the first frame.
+    // The volume the user left is set before the engine starts, so mpv launches
+    // at it (--volume) and the transport readout agrees from the first frame.
+    // Cookie source + volume first, engine second: begin() is the one explicit
+    // start, replacing the old launch-then-kill-then-relaunch startup.
     player.setVolume(state.volume());
-
-    // `huruwave /path/to/file` (or a URL) plays straight away, which makes testing
-    // and desktop-file launching do the obvious thing. The window is told the URL
-    // too, so the now-playing panel reflects it.
-    const QStringList positional = parser.positionalArguments();
-    QString playable;
-    if (!positional.isEmpty()) {
-        const QString first = positional.first();
-        if (first.startsWith(QStringLiteral("http")))
-            playable = first;
-        else if (QFileInfo::exists(first))
-            playable = QUrl::fromLocalFile(QFileInfo(first).absoluteFilePath()).toString();
-    }
+    player.begin();
 
     // The command line's decisions, handed to the window as one typed singleton
-    // instead of six context properties.
+    // instead of six context properties. The CDM line distinguishes "no CDM
+    // on this machine" from "this build has no surface at all", which
+    // Widevine::describe alone cannot say.
+    const QString appleWebCdmText =
+        builtWithAppleWeb ? Widevine::describe(widevine)
+                          : QStringLiteral("this build has no Apple DRM surface "
+                                           "(HURUWAVE_APPLE_WEB=OFF) — full tracks open in your browser");
     startup.configure(query, providerGiven ? providerName : QString(), playlist,
-                      playable,
-                      parser.value(appleWebOption).trimmed(),
+                      playable, appleWebUrl,
                       builtWithAppleWeb && widevine.isValid(),
-                      Widevine::describe(widevine));
+                      appleWebCdmText, playableUrls);
 
     QQmlApplicationEngine engine;
 
@@ -420,6 +483,21 @@ int main(int argc, char *argv[])
             QTextStream(stdout) << "milkdrop: " << milkdrop.status() << Qt::endl;
         }
     }
+
+    // A second launch's payload lands here, forwarded through Startup's typed
+    // signals to QML Connections (no stringly-typed invokeMethod).
+    QObject::connect(&instance, &SingleInstance::urlsRequested, &startup,
+                     [&startup](const QStringList &urls) { startup.dispatchRemoteUrls(urls); });
+    QObject::connect(&instance, &SingleInstance::searchRequested, &startup,
+                     [&startup](const QString &query, const QString &provider) {
+                         startup.dispatchRemoteSearch(query, provider);
+                     });
+    QObject::connect(&instance, &SingleInstance::playlistRequested, &startup,
+                     [&startup](const QString &playlistId) {
+                         startup.dispatchRemotePlaylist(playlistId);
+                     });
+    QObject::connect(&instance, &SingleInstance::appleWebRequested, &startup,
+                     [&startup](const QString &url) { startup.dispatchRemoteAppleWeb(url); });
 
     // A second launch's request lands here, on whichever instance owns the name.
     QObject::connect(&instance, &SingleInstance::raiseRequested, &engine, [&engine] {

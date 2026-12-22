@@ -20,8 +20,9 @@ class MprisPlayerAdaptor;
 // where it already lives (Main.qml) instead of being duplicated behind the bus.
 class Mpris : public QObject {
     Q_OBJECT
-    Q_PROPERTY(bool available READ available NOTIFY availableChanged)
-    Q_PROPERTY(QString lastError READ lastError NOTIFY availableChanged)
+    // No QML properties: nothing in QML reads availability or the last error
+    // (the bus either works or the player works without it), so exposing them
+    // only invites dead bindings. The C++ getters remain for main/tests.
 
 public:
     explicit Mpris(const QString &serviceName = {}, QObject *parent = nullptr);

@@ -40,4 +40,60 @@ test -s "$shotdir/smoke.png" || {
   echo "bin/test: the window did not render — see the QML errors above" >&2
   exit 1
 }
+# Non-empty is not enough: a window that loaded but drew nothing (a binding
+# cascade gone wrong, say) also produces a valid PNG. Sample the pixels with
+# python3's stdlib (no Pillow dependency) and require a real UI's worth of
+# distinct colours. Skipped silently when python3 is unavailable.
+if command -v python3 >/dev/null 2>&1; then
+  cat > "$shotdir/check-smoke.py" <<'PYEOF'
+import struct, sys, zlib
+data = open(sys.argv[1], "rb").read()
+assert data[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG"
+pos, idat, w, h, colour = 8, b"", 0, 0, 6
+while pos + 8 <= len(data):
+    ln = struct.unpack(">I", data[pos:pos+4])[0]
+    typ, chunk = data[pos+4:pos+8], data[pos+8:pos+8+ln]
+    if typ == b"IHDR":
+        w, h = struct.unpack(">II", chunk[:8])
+        colour = chunk[9]
+    elif typ == b"IDAT":
+        idat += chunk
+    elif typ == b"IEND":
+        break
+    pos += 12 + ln
+bpp = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[colour]
+raw = zlib.decompress(idat)
+stride = w * bpp + 1
+prev = bytearray(w * bpp)
+colours = set()
+for y in range(h):
+    row = raw[y*stride:(y+1)*stride]
+    ft, cur = row[0], bytearray(row[1:])
+    for i in range(len(cur)):
+        a = cur[i-bpp] if i >= bpp else 0
+        b = prev[i]
+        c = prev[i-bpp] if i >= bpp else 0
+        if ft == 1:
+            cur[i] = (cur[i] + a) & 255
+        elif ft == 2:
+            cur[i] = (cur[i] + b) & 255
+        elif ft == 3:
+            cur[i] = (cur[i] + ((a + b) // 2)) & 255
+        elif ft == 4:
+            p = a + b - c
+            pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
+            pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+            cur[i] = (cur[i] + pr) & 255
+    prev = cur
+    if y % 10 == 0:
+        for x in range(0, w * bpp, bpp * 37):
+            colours.add(bytes(cur[x:x+bpp]))
+print(f"bin/test: smoke render {w}x{h}, {len(colours)} sampled colours")
+sys.exit(0 if (w >= 800 and h >= 500 and len(colours) >= 8) else 1)
+PYEOF
+  python3 "$shotdir/check-smoke.py" "$shotdir/smoke.png" || {
+    echo "bin/test: the smoke render looks blank or wrong-sized" >&2
+    exit 1
+  }
+fi
 echo "bin/test: the window rendered ($shotdir/smoke.png)"

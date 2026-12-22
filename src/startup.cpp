@@ -12,7 +12,7 @@ QString Startup::normaliseProvider(const QString &name)
 
 void Startup::configure(const QString &query, const QString &provider, const QString &playlist,
                         const QString &url, const QString &appleWeb, bool appleWebAvailable,
-                        const QString &appleWebCdm)
+                        const QString &appleWebCdm, const QStringList &urls)
 {
     m_query = query;
     // Empty means "nothing was asked for on the command line", which is how the
@@ -23,4 +23,5 @@ void Startup::configure(const QString &query, const QString &provider, const QSt
     m_appleWeb = appleWeb;
     m_appleWebAvailable = appleWebAvailable;
     m_appleWebCdm = appleWebCdm;
+    m_urls = urls;
 }

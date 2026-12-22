@@ -161,7 +161,7 @@ private:
     void ensureEngine()
     {
 #ifdef HURUWAVE_MILKDROP
-        if (m_engine || !m_milkdrop || m_size.isEmpty())
+        if (m_engine || m_engineFailed || !m_milkdrop || m_size.isEmpty())
             return;
         QOpenGLContext *context = QOpenGLContext::currentContext();
         if (!context) {
@@ -194,6 +194,9 @@ private:
                      qUtf8Printable(m_milkdrop->presetDirectory()));
             delete m_engine;
             m_engine = nullptr;
+            // Cache the failure: without this, ensureEngine() rebuilt and
+            // destroyed a projectM (and logged) on every frame, ~30×/s.
+            m_engineFailed = true;
             return;
         }
         m_engine->projectM_resetGL(m_size.width(), m_size.height());
@@ -203,6 +206,7 @@ private:
 
 #ifdef HURUWAVE_MILKDROP
     projectM *m_engine = nullptr;
+    bool m_engineFailed = false;
 #endif
     QPointer<Milkdrop> m_milkdrop;
     QSize m_size;

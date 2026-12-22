@@ -2,9 +2,10 @@
 Type=Application
 Name=huruwave
 Comment=Play YouTube Music, Apple Music previews, SoundCloud and local files
-Exec=huruwave
+Exec=huruwave %U
 Icon=huruwave
 Terminal=false
+MimeType=audio/mpeg;audio/flac;audio/ogg;audio/opus;audio/x-wav;audio/mp4;audio/aac;audio/x-aac;application/ogg;
 Categories=AudioVideo;Audio;Player;
 Keywords=music;player;youtube;apple;soundcloud;audio;
 StartupWMClass=huruwave

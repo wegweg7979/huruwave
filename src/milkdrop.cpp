@@ -52,6 +52,26 @@ Milkdrop::Milkdrop(QObject *parent, const QString &captureBinary, const QString 
             return;  // the SIGTERM this class sends on close is not a failure
         noteAudioProblem(tr("the audio capture stopped: %1").arg(m_capture.errorString()));
     });
+    // A parec that starts and then dies (monitor device gone) never reports
+    // errorOccurred — only finished. Without this the presets silently freeze
+    // their reaction while the window claims everything is fine.
+    connect(&m_capture, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this](int code, QProcess::ExitStatus) {
+                if (!m_open)
+                    return;  // our own stopCapture()/destructor terminate
+                noteAudioProblem(tr("the audio capture stopped (exit %1): the visuals are still")
+                                     .arg(code));
+            });
+
+    m_sourceProcess.setProgram(QStringLiteral("pactl"));
+    m_sourceProcess.setArguments({QStringLiteral("info")});
+    connect(&m_sourceProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this](int, QProcess::ExitStatus) { handleSourceFinished(); });
+    connect(&m_sourceProcess, &QProcess::errorOccurred, this,
+            [this](QProcess::ProcessError error) {
+                if (error == QProcess::FailedToStart && m_open)
+                    noteAudioProblem(tr("no monitor source found: the visuals are still"));
+            });
 
 #ifdef HURUWAVE_MILKDROP
     if (!QDir(m_presetDir).exists()) {
@@ -153,9 +173,12 @@ int Milkdrop::takePcm(short *destination, int maxFrames)
 
 void Milkdrop::reportPresetName(const QString &name)
 {
-    if (name == m_presetName)
-        return;
-    m_presetName = name;
+    {
+        QMutexLocker lock(&m_presetMutex);
+        if (name == m_presetName)
+            return;
+        m_presetName = name;
+    }
     emit presetNameChanged();
 }
 
@@ -195,12 +218,39 @@ void Milkdrop::startCapture()
     if (m_capture.state() != QProcess::NotRunning)
         return;
 
-    const QString source = m_monitorSource.isEmpty() ? Visualizer::defaultMonitorSource()
-                                                     : m_monitorSource;
-    if (source.isEmpty()) {
+    if (!m_monitorSource.isEmpty()) {
+        startCaptureWithSource(m_monitorSource);
+        return;
+    }
+    // Resolve the monitor in a child process rather than forking pactl and
+    // blocking open() for seconds (as the cava analyser used to).
+    if (m_sourceProcess.state() == QProcess::NotRunning)
+        m_sourceProcess.start();
+}
+
+void Milkdrop::handleSourceFinished()
+{
+    if (!m_open)
+        return;
+    if (m_sourceProcess.exitCode() != 0) {
         noteAudioProblem(tr("no monitor source found: the visuals are still"));
         return;
     }
+    const QString sink =
+        Visualizer::sinkFromPactlInfo(QString::fromUtf8(m_sourceProcess.readAllStandardOutput()));
+    if (sink.isEmpty()) {
+        noteAudioProblem(tr("no monitor source found: the visuals are still"));
+        return;
+    }
+    const QString source = sink.endsWith(QStringLiteral(".monitor")) ? sink
+                                                                      : sink + QStringLiteral(".monitor");
+    startCaptureWithSource(source);
+}
+
+void Milkdrop::startCaptureWithSource(const QString &source)
+{
+    if (m_capture.state() != QProcess::NotRunning || source.isEmpty())
+        return;
     // A capture that starts means whatever went wrong last time is over.
     noteAudioProblem(QString());
 
@@ -210,8 +260,7 @@ void Milkdrop::startCapture()
 
     m_capture.setArguments(captureArguments(source));
     m_capture.start();
-    if (!m_capture.waitForStarted(3000))
-        noteAudioProblem(tr("could not start %1").arg(m_captureBinary));
+    // No waitForStarted: a missing parec arrives via errorOccurred above.
 }
 
 void Milkdrop::stopCapture()

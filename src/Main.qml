@@ -15,10 +15,12 @@ ApplicationWindow {
 
     width: 1180
     height: 720
-    // The three columns need this much: sidebar 232 + panel 344, and a middle
-    // column wide enough for the search field, the three provider words and (above
-    // 1220) the view's own name. At the old 900 the header could not fit at all.
-    minimumWidth: 1140
+    // The comfortable three-column layout needs 232 + 344 px of rail/panel, but
+    // a hard 1140 floor made the app unusable in a tiled half-screen. Below
+    // 1020 the rail collapses to a narrow strip and the now-playing panel
+    // hides (see the Layout bindings below), so 820 is the real floor: sidebar
+    // strip + a middle column wide enough for the search field and status.
+    minimumWidth: 820
     minimumHeight: 560
     visible: true
     title: qsTr("huruwave")
@@ -43,6 +45,23 @@ ApplicationWindow {
     property string statusLine: ""
     // Which catalog the search box talks to: "ytmusic", "apple" or "soundcloud".
     property string provider: "ytmusic"
+    // The playlist id the playlist pane is showing ("LM", "WL", an album id…),
+    // so the sidebar can highlight exactly one of YOUR LIKES / WATCH LATER.
+    // (It used to hardcode WATCH LATER to inactive, so WL lit up YOUR LIKES.)
+    property string playlistId: ""
+    // True once Component.onCompleted has restored settings; size/move writes
+    // are ignored before that, so restoring state does not immediately
+    // rewrite itself.
+    property bool ready: false
+    // Recently played queue indexes, for shuffle-Previous (which used to jump
+    // to a random track). Cleared whenever the queue's meaning changes.
+    property var playHistory: []
+    // "" (none), "continue" (fetch radio when the queue runs out) or "append"
+    // (fetch radio now, tack it onto the queue). Set by startRadio().
+    property string radioPending: ""
+    // True while a load-more page is in flight: results append instead of
+    // replacing. Reset by every fresh search/album/playlist load.
+    property bool appendResults: false
 
     // The in-app Apple Music surface. Startup.appleWebAvailable comes from C++ and
     // is true only when this build has QtWebEngine AND a Widevine CDM was found on
@@ -96,6 +115,43 @@ ApplicationWindow {
         }
     }
 
+    // Play/pause that does something in every state. The bare togglePause()
+    // cycles mpv's pause — on an idle engine (queue ended, Apple surface just
+    // closed, restored queue) that is a no-op and the play button looks dead.
+    function togglePlayPause() {
+        if (Player.playing) {
+            Player.togglePause()
+        } else if (queue.count > 0) {
+            window.playIndex(window.currentIndex >= 0 && window.currentIndex < queue.count
+                             ? window.currentIndex : 0)
+        }
+    }
+
+    function clearResults() {
+        results.clear()
+        resultView.currentIndex = -1
+    }
+
+    // Snapshot the queue for State (debounced there). Capped so a 5000-track
+    // Liked Music queue does not turn every save into a megabyte; the first
+    // 1000 entries and the position within them are what a restart resumes.
+    function persistQueue() {
+        const rows = []
+        const n = Math.min(queue.count, 1000)
+        for (let i = 0; i < n; ++i)
+            rows.push(queue.get(i))
+        State.queue = rows
+        State.queueIndex = window.currentIndex
+    }
+
+    // Re-apply the provider's cookie source to the engine (after a refresh).
+    function applyCookieSource() {
+        if (YtMusic.cookieKind === "file")
+            Player.setCookieSourceQml(YtMusic.cookieSource, "")
+        else
+            Player.setCookieSourceQml("", YtMusic.cookieSource)
+    }
+
     // The list the keyboard is walking. The queue pane and the results pane share
     // one set of keys, so Up/Down/Enter mean the same thing wherever you are.
     function activeList() {
@@ -131,8 +187,10 @@ ApplicationWindow {
     function runSearch(text) {
         window.view = "search"
         window.viewTitle = qsTr("Search")
-        results.clear()
-        resultView.currentIndex = -1
+        window.playlistId = ""
+        window.appendResults = false
+        window.radioPending = ""
+        window.clearResults()
         window.statusLine = qsTr("searching…")
         if (window.provider === "apple")
             AppleMusic.search(text)
@@ -148,6 +206,9 @@ ApplicationWindow {
     function openAppleWeb(webUrl, heading) {
         if (!Startup.appleWebAvailable || !webUrl || webUrl.length === 0)
             return false
+        // The borrowed jar is read at launch; re-reading on open means signing
+        // in in the browser takes effect without restarting the app.
+        AppleMusic.refreshSession()
         // One stream at a time: leaving the preview playing under the full track
         // would put two copies of the same song in the speakers.
         Player.stop()
@@ -185,6 +246,13 @@ ApplicationWindow {
             playTrack(list, index)
             return
         }
+        // An album row (no audio of its own): open the album in-app rather
+        // than in a browser.
+        const albumKey = track.source === "apple" ? track.albumId : track.playlistId
+        if (albumKey && albumKey.length > 0) {
+            window.openAlbum(track.source, albumKey, track.album && track.album.length > 0 ? track.album : track.title)
+            return
+        }
         if (track.webUrl && track.webUrl.length > 0) {
             if (window.openAppleWeb(track.webUrl, track.title + " · " + track.artist)) {
                 window.statusLine = qsTr("full track — press play in the panel")
@@ -192,6 +260,115 @@ ApplicationWindow {
             }
             Qt.openUrlExternally(track.webUrl)
             window.statusLine = qsTr("not playable in-app — opened in your browser")
+        }
+    }
+
+    // Open an album in-app: Apple's catalog path for Apple rows, the playlist
+    // path (yt-dlp) for YouTube Music album rows.
+    function openAlbum(source, key, title) {
+        if (!key || key.length === 0)
+            return
+        if (source === "apple") {
+            window.view = "search"
+            window.viewTitle = title !== undefined && title !== null && title.length > 0 ? title : qsTr("Album")
+            window.playlistId = ""
+            window.appendResults = false
+            window.radioPending = ""
+            window.clearResults()
+            window.statusLine = qsTr("loading album…")
+            AppleMusic.loadAlbum(key)
+        } else {
+            window.showPlaylist(key, title !== undefined && title !== null && title.length > 0 ? title : qsTr("Album"))
+        }
+    }
+
+    // Liked Music / Watch Later / an album id, in the playlist pane. One path
+    // for the sidebar, --playlist, a second launch and album rows, so the
+    // highlight and the title can never disagree with what was loaded.
+    function showPlaylist(id, title) {
+        window.provider = "ytmusic"
+        window.playlistId = id
+        window.view = "playlist"
+        window.viewTitle = title
+        window.appendResults = false
+        window.radioPending = ""
+        YtMusic.loadPlaylist(id)
+    }
+
+    // Next page of the current Apple/SoundCloud search. YouTube Music's inner
+    // API pages by continuation token, which needs a live payload to parse
+    // against; until that fixture exists the footer hides for it instead of
+    // offering a button that cannot work.
+    function loadMoreResults() {
+        if (YtMusic.busy || AppleMusic.busy || SoundCloud.busy)
+            return
+        if (window.provider === "apple") {
+            window.appendResults = true
+            window.statusLine = qsTr("loading more…")
+            AppleMusic.loadMore()
+        } else if (window.provider === "soundcloud") {
+            window.appendResults = true
+            window.statusLine = qsTr("loading more…")
+            SoundCloud.loadMore()
+        } else {
+            window.statusLine = qsTr("YouTube Music search can't page further yet")
+        }
+    }
+
+    // ---- radio -------------------------------------------------------------
+    // YouTube Music's radio for a track, fetched flat via yt-dlp. "continue"
+    // tacks it on when the queue runs out (the end of a queue used to be a
+    // dead stop); "append" tacks it on now, from a row's context menu.
+
+    function startRadio(track, mode) {
+        if (!track || track.source !== "ytmusic" || !track.id || track.id.length === 0)
+            return false
+        window.radioPending = mode
+        window.statusLine = qsTr("finding radio…")
+        YtMusic.loadRadio(track.id)
+        return true
+    }
+
+    function startRadioFrom(list, index) {
+        const row = list.get(index)
+        if (!row || !row.id)
+            return
+        const alreadyCurrent = window.currentTrack !== null && window.currentTrack.url === row.url
+        if (row.url && row.url.length > 0 && !alreadyCurrent)
+            window.playTrack(list, index)
+        window.startRadio(row, "append")
+    }
+
+    function appendRadioTracks(tracks, mode) {
+        const seen = {}
+        for (let i = 0; i < queue.count; ++i)
+            seen[queue.get(i).url] = true
+        const fresh = []
+        for (let i = 0; i < tracks.length; ++i) {
+            const t = tracks[i]
+            if (t.url && t.url.length > 0 && !seen[t.url]) {
+                fresh.push(t)
+                seen[t.url] = true
+            }
+        }
+        if (fresh.length === 0) {
+            window.statusLine = qsTr("radio found nothing new")
+            if (mode === "continue")
+                Player.stop()
+            return
+        }
+        queue.append(fresh)
+        // A days-long radio session must not grow the queue without bound:
+        // drop played history well behind the playhead.
+        while (window.currentIndex > 50) {
+            queue.remove(0)
+            window.currentIndex -= 1
+        }
+        window.persistQueue()
+        if (mode === "continue") {
+            window.advance(1, true)
+        } else {
+            window.statusLine = qsTr("radio queued (%1 tracks)").arg(fresh.length)
         }
     }
 
@@ -218,8 +395,10 @@ ApplicationWindow {
                 "source": row.source !== undefined ? row.source : "",
             }
             window.currentTrack = merged
-            if (window.currentIndex >= 0 && window.currentIndex < queue.count)
+            if (window.currentIndex >= 0 && window.currentIndex < queue.count) {
                 queue.set(window.currentIndex, merged)
+                window.persistQueue()
+            }
             return
         }
     }
@@ -227,7 +406,10 @@ ApplicationWindow {
     function playTrack(list, index) {
         if (index < 0 || index >= list.count)
             return
-        queue.clear()
+        // Build the new queue as one array and append it once: appending row
+        // by row fires a model change (and, at playlist scale, a persist) per
+        // track.
+        const rows = []
         let queueIndex = -1
         for (let i = 0; i < list.count; ++i) {
             const row = list.get(i)
@@ -236,12 +418,17 @@ ApplicationWindow {
             if (!row.url || row.url.length === 0)
                 continue
             if (i === index)
-                queueIndex = queue.count
-            queue.append(row)
+                queueIndex = rows.length
+            rows.push(row)
         }
         if (queueIndex < 0)
             return
-        playIndex(queueIndex)
+        window.playHistory = []
+        queue.clear()
+        if (rows.length > 0)
+            queue.append(rows)
+        window.currentIndex = -1
+        window.playIndex(queueIndex, false)
     }
 
     // Queue editing. Clicking a row still loads that list as the queue (that is
@@ -265,6 +452,7 @@ ApplicationWindow {
             return
         const at = window.currentIndex >= 0 ? window.currentIndex + 1 : queue.count
         queue.insert(at, row)
+        window.playHistory = []  // insertion shifts indexes the history names
         window.statusLine = qsTr("plays next: %1").arg(row.title)
     }
 
@@ -273,6 +461,7 @@ ApplicationWindow {
             return
         const wasCurrent = index === window.currentIndex
         queue.remove(index)
+        window.playHistory = []
         if (queue.count === 0) {
             Player.stop()
             window.currentIndex = -1
@@ -286,51 +475,113 @@ ApplicationWindow {
         } else if (index < window.currentIndex) {
             window.currentIndex = window.currentIndex - 1
         }
+        window.persistQueue()
+    }
+
+    function playUrlList(urls) {
+        if (!urls || urls.length === 0)
+            return
+        window.playHistory = []
+        window.appendResults = false
+        window.radioPending = ""
+        queue.clear()
+        for (let i = 0; i < urls.length; ++i)
+            queue.append(window.trackFromUrl(urls[i]))
+        window.view = "queue"
+        window.viewTitle = qsTr("Queue")
+        window.playIndex(0, false)
     }
 
     function clearQueue() {
         Player.stop()
+        window.playHistory = []
+        window.radioPending = ""
         queue.clear()
         window.currentIndex = -1
         window.currentTrack = null
         window.statusLine = qsTr("queue cleared")
+        window.persistQueue()
     }
 
-    function playIndex(index) {
+    // record=false when the move is not user navigation history (replays,
+    // shuffle-Previous consuming history, a fresh queue's first track).
+    function playIndex(index, record) {
+        if (record === undefined)
+            record = true
         if (index < 0 || index >= queue.count)
             return
+        if (record && window.currentIndex >= 0 && window.currentIndex !== index) {
+            window.playHistory.push(window.currentIndex)
+            if (window.playHistory.length > 50)
+                window.playHistory.shift()
+        }
         window.currentIndex = index
         window.currentTrack = queue.get(index)
         Player.play(window.currentTrack.url)
         window.statusLine = ""
+        window.persistQueue()
     }
 
-    function advance(step) {
+    // step ±1. automatic=true only for natural end-of-track (Player.finished):
+    // repeat-one and radio-continue apply to that path only. A manual Next
+    // used to replay the same track forever under repeat-one, and Previous
+    // mid-track jumped backwards instead of restarting — both fixed here.
+    function advance(step, automatic) {
+        automatic = automatic === true
         if (queue.count === 0)
             return
-        if (window.repeatMode === 2) {
-            playIndex(window.currentIndex)
+        if (automatic && window.repeatMode === 2 && window.currentIndex >= 0) {
+            window.playIndex(window.currentIndex, false)
             return
         }
-        let next
+        // Previous pressed a few seconds in restarts the track (every other
+        // player does this); pressed at the start it goes back.
+        if (!automatic && step < 0 && Player.position > 3 && window.currentIndex >= 0) {
+            Player.seekAbsolute(0)
+            return
+        }
         if (window.shuffle) {
-            next = Math.floor(Math.random() * queue.count)
-            if (queue.count > 1 && next === window.currentIndex)
-                next = (next + 1) % queue.count
-        } else {
-            next = window.currentIndex + step
-            if (next >= queue.count) {
-                if (window.repeatMode === 1)
-                    next = 0
-                else {
-                    Player.stop()
+            if (!automatic && step < 0) {
+                // Back through where shuffle actually took you.
+                let target = window.playHistory.length > 0 ? window.playHistory.pop() : undefined
+                while (target !== undefined && (target < 0 || target >= queue.count))
+                    target = window.playHistory.length > 0 ? window.playHistory.pop() : undefined
+                if (target !== undefined) {
+                    window.playIndex(target, false)
                     return
                 }
+                Player.seekAbsolute(0)
+                return
             }
-            if (next < 0)
-                next = queue.count - 1
+            let next = Math.floor(Math.random() * queue.count)
+            if (queue.count > 1 && next === window.currentIndex)
+                next = (next + 1) % queue.count
+            window.playIndex(next)
+            return
         }
-        playIndex(next)
+        let next = window.currentIndex + step
+        if (next >= queue.count) {
+            if (window.repeatMode === 1) {
+                next = 0
+            } else if (automatic && window.currentTrack !== null
+                       && window.startRadio(window.currentTrack, "continue")) {
+                return  // radio fetch in flight; appendRadioTracks advances
+            } else {
+                Player.stop()
+                return
+            }
+        }
+        if (next < 0) {
+            if (window.repeatMode === 1) {
+                next = queue.count - 1
+            } else {
+                // Symmetric with running off the end: stay (restart) rather
+                // than wrapping to the last track unasked.
+                Player.seekAbsolute(0)
+                return
+            }
+        }
+        window.playIndex(next)
     }
 
     // ---- what the desktop sees (MPRIS) --------------------------------------
@@ -384,51 +635,97 @@ ApplicationWindow {
     onProviderChanged: State.provider = provider
 
     // ---- provider results ---------------------------------------------------
+    // One path for all three catalogs (this used to be three near-identical
+    // Connections blocks, each looping append() per row). appendResults says
+    // "this page joins the list" (load more) instead of replacing it. Each
+    // handler first checks the reply belongs to the catalog the window is
+    // currently showing: without that, a slow YTM search answered after the
+    // user switched to Apple overwrote Apple's rows under its heading.
+    function applyResults(kind, tracks) {
+        const append = window.appendResults
+        window.appendResults = false
+        if (!append) {
+            results.clear()
+            if (tracks.length > 0)
+                results.append(tracks)
+            resultView.currentIndex = tracks.length > 0 ? 0 : -1
+        } else if (tracks.length > 0) {
+            results.append(tracks)
+        }
+        // Playable counts matter before a click: Apple serves a 30-second
+        // preview for most tracks and nothing for the rest; SoundCloud's
+        // licensed uploads are DRM the engine cannot decode. Counted over
+        // the whole list so load-more pages keep the totals honest.
+        let playable = 0
+        for (let i = 0; i < results.count; ++i) {
+            const row = results.get(i)
+            if (row.url && row.url.length > 0)
+                ++playable
+        }
+        if (kind === "apple") {
+            let line = qsTr("%1 songs from Apple Music · %2 with a preview")
+                           .arg(results.count).arg(playable)
+            // The catalog API is the main path; say so when the older one served it.
+            if (AppleMusic.transport === "itunes")
+                line += qsTr(" · iTunes fallback")
+            window.statusLine = line
+        } else if (kind === "soundcloud") {
+            window.statusLine = results.count > 0
+                    ? qsTr("%1 tracks from SoundCloud · %2 playable in-app")
+                          .arg(results.count).arg(playable)
+                    : qsTr("nothing found")
+        } else {
+            window.statusLine = results.count > 0
+                    ? qsTr("%1 results").arg(results.count)
+                    : qsTr("nothing found")
+        }
+        window.adoptMetadataForCurrent(tracks)
+    }
 
     Connections {
         target: YtMusic
 
         function onTracksReady(tracks) {
-            results.clear()
-            for (let i = 0; i < tracks.length; ++i)
-                results.append(tracks[i])
-            resultView.currentIndex = tracks.length > 0 ? 0 : -1
-            window.statusLine = tracks.length > 0
-                ? qsTr("%1 results").arg(tracks.length)
-                : qsTr("nothing found")
-            window.adoptMetadataForCurrent(tracks)
+            if (window.radioPending !== "") {
+                const mode = window.radioPending
+                window.radioPending = ""
+                window.appendRadioTracks(tracks, mode)
+                return
+            }
+            if (window.provider !== "ytmusic" && window.view !== "playlist")
+                return
+            window.applyResults("ytmusic", tracks)
         }
 
         function onFailed(message) {
+            window.appendResults = false
+            if (window.radioPending !== "") {
+                const mode = window.radioPending
+                window.radioPending = ""
+                if (mode === "continue")
+                    Player.stop()
+            }
+            if (window.provider !== "ytmusic" && window.view !== "playlist")
+                return
             window.statusLine = message
         }
+
+        function onCookieSourceChanged() { window.applyCookieSource() }
     }
 
     Connections {
         target: AppleMusic
 
         function onTracksReady(tracks) {
-            results.clear()
-            for (let i = 0; i < tracks.length; ++i)
-                results.append(tracks[i])
-            resultView.currentIndex = tracks.length > 0 ? 0 : -1
-            // Say how many can actually be played: Apple serves a 30-second
-            // preview for most tracks and nothing at all for the rest, and the
-            // difference matters before you click.
-            let playable = 0
-            for (let i = 0; i < tracks.length; ++i)
-                if (tracks[i].url && tracks[i].url.length > 0)
-                    ++playable
-            let line = qsTr("%1 songs from Apple Music · %2 with a preview")
-                           .arg(tracks.length).arg(playable)
-            // The catalog API is the main path; say so when the older one served it.
-            if (AppleMusic.transport === "itunes")
-                line += qsTr(" · iTunes fallback")
-            window.statusLine = line
-            window.adoptMetadataForCurrent(tracks)
+            if (window.provider !== "apple")
+                return
+            window.applyResults("apple", tracks)
         }
 
         function onFailed(message) {
+            window.appendResults = false
+            if (window.provider !== "apple")
+                return
             window.statusLine = message
         }
     }
@@ -437,26 +734,38 @@ ApplicationWindow {
         target: SoundCloud
 
         function onTracksReady(tracks) {
-            results.clear()
-            for (let i = 0; i < tracks.length; ++i)
-                results.append(tracks[i])
-            resultView.currentIndex = tracks.length > 0 ? 0 : -1
-            // Say how many can actually play: licensed label uploads are served
-            // as DRM and no engine here can decode them, so "20 tracks" alone
-            // would promise more than SoundCloud gives.
-            let playable = 0
-            for (let i = 0; i < tracks.length; ++i)
-                if (tracks[i].url && tracks[i].url.length > 0)
-                    ++playable
-            window.statusLine = tracks.length > 0
-                    ? qsTr("%1 tracks from SoundCloud · %2 playable in-app")
-                          .arg(tracks.length).arg(playable)
-                    : qsTr("nothing found")
-            window.adoptMetadataForCurrent(tracks)
+            if (window.provider !== "soundcloud")
+                return
+            window.applyResults("soundcloud", tracks)
         }
 
         function onFailed(message) {
+            window.appendResults = false
+            if (window.provider !== "soundcloud")
+                return
             window.statusLine = message
+        }
+    }
+
+    // A second launch (huruwave <file>, --search, --playlist, --apple-web)
+    // forwards its payload here instead of just raising the window.
+    Connections {
+        target: Startup
+
+        function onRemoteUrlsRequested(urls) { window.playUrlList(urls) }
+        function onRemoteSearchRequested(query, providerName) {
+            if (providerName && providerName.length > 0)
+                window.provider = providerName
+            searchField.text = query
+            window.runSearch(query)
+        }
+        function onRemotePlaylistRequested(id) {
+            window.showPlaylist(id, id === "LM" ? qsTr("Liked Music")
+                                                : (id === "WL" ? qsTr("Watch Later") : qsTr("Playlist")))
+        }
+        function onRemoteAppleWebRequested(url) {
+            if (!window.openAppleWeb(url, qsTr("opened by a second launch")))
+                Qt.openUrlExternally(url)
         }
     }
 
@@ -465,7 +774,7 @@ ApplicationWindow {
     Connections {
         target: Player
 
-        function onFinished() { window.advance(1) }
+        function onFinished() { window.advance(1, true) }
         function onLastErrorChanged() {
             if (Player.lastError)
                 window.statusLine = Player.lastError
@@ -500,9 +809,17 @@ ApplicationWindow {
                 "url": window.currentTrack.url
             }
             window.currentTrack = updated
-            if (window.currentIndex >= 0 && window.currentIndex < queue.count)
+            if (window.currentIndex >= 0 && window.currentIndex < queue.count) {
                 queue.set(window.currentIndex, updated)
+                window.persistQueue()
+            }
         }
+    }
+
+    // Any queue shape change (add/remove/clear/radio-append) persists it.
+    Connections {
+        target: queue
+        function onCountChanged() { window.persistQueue() }
     }
 
     // The desktop's own controls: playerctl, the Omarchy bar's media module and
@@ -512,12 +829,13 @@ ApplicationWindow {
 
         function onNextRequested() { window.advance(1) }
         function onPreviousRequested() { window.advance(-1) }
-        function onPlayPauseRequested() { Player.togglePause() }
+        function onPlayPauseRequested() { window.togglePlayPause() }
         function onPlayRequested() {
+            // Play is not PlayPause: it must never pause a playing track.
             if (Player.paused)
                 Player.resume()
-            else if (!Player.playing && queue.count > 0)
-                window.playIndex(window.currentIndex >= 0 ? window.currentIndex : 0)
+            else if (!Player.playing)
+                window.togglePlayPause()
         }
         function onPauseRequested() { Player.pause() }
         function onStopRequested() { Player.stop() }
@@ -526,16 +844,7 @@ ApplicationWindow {
         function onVolumeRequested(percent) { Player.setVolumeFromQml(percent) }
         function onShuffleRequested(value) { window.shuffle = value }
         function onRepeatRequested(mode) { window.repeatMode = mode }
-        function onOpenUriRequested(uri) {
-            const track = window.trackFromUrl(uri)
-            queue.clear()
-            queue.append(track)
-            window.currentIndex = 0
-            window.currentTrack = track
-            window.view = "queue"
-            window.viewTitle = qsTr("Queue")
-            Player.play(track.url)
-        }
+        function onOpenUriRequested(uri) { window.playUrlList([uri]) }
         function onRaiseRequested() {
             window.show()
             window.raise()
@@ -555,21 +864,38 @@ ApplicationWindow {
         window.repeatMode = State.repeatMode
         window.width = Math.max(window.minimumWidth, State.windowWidth)
         window.height = Math.max(window.minimumHeight, State.windowHeight)
+        if (State.windowX !== -1)
+            window.x = State.windowX
+        if (State.windowY !== -1)
+            window.y = State.windowY
+        if (State.windowMaximized)
+            window.visibility = Window.Maximized
         Player.setVolumeFromQml(State.volume)
 
-        if (Startup.url.length > 0) {
+        // Command-line URLs win over the restored queue; a restored queue is
+        // adopted paused (playback never auto-starts on launch — the first
+        // Space/click starts it via togglePlayPause/playIndex).
+        if (Startup.urls && Startup.urls.length > 0) {
+            window.playUrlList(Startup.urls)
+        } else if (Startup.url.length > 0) {
             const track = window.trackFromUrl(Startup.url)
             queue.clear()
             queue.append(track)
             window.currentIndex = 0
             window.currentTrack = track
+        } else if (State.queue && State.queue.length > 0) {
+            for (let i = 0; i < State.queue.length; ++i)
+                queue.append(State.queue[i])
+            const restored = Math.max(-1, Math.min(queue.count - 1, State.queueIndex))
+            if (restored >= 0) {
+                window.currentIndex = restored
+                window.currentTrack = queue.get(restored)
+            }
         }
         if (Startup.playlist.length > 0) {
-            window.view = "playlist"
-            window.viewTitle = Startup.playlist === "LM"
+            window.showPlaylist(Startup.playlist, Startup.playlist === "LM"
                     ? qsTr("Liked Music")
-                    : (Startup.playlist === "WL" ? qsTr("Watch Later") : qsTr("Playlist"))
-            YtMusic.loadPlaylist(Startup.playlist)
+                    : (Startup.playlist === "WL" ? qsTr("Watch Later") : qsTr("Playlist")))
         }
         if (Startup.query.length > 0) {
             searchField.text = Startup.query
@@ -583,11 +909,21 @@ ApplicationWindow {
                 Qt.openUrlExternally(Startup.appleWeb)
         }
         window.pushCapabilities()
+        // Settle the restored queue/index into State as-is (the appends above
+        // persisted intermediate indexes; this writes the final ones).
+        window.persistQueue()
+        window.ready = true
     }
 
-    // The size the user left is written back, debounced in C++.
-    onWidthChanged: State.windowWidth = width
-    onHeightChanged: State.windowHeight = height
+    // The size/place the user left is written back, debounced in C++. Guarded
+    // on `ready` so restoring state in onCompleted does not immediately
+    // rewrite itself, and on windowed visibility for position: a maximized
+    // window's x/y are the screen's, not the user's windowed geometry.
+    onWidthChanged: if (window.ready) State.windowWidth = width
+    onHeightChanged: if (window.ready) State.windowHeight = height
+    onXChanged: if (window.ready && window.visibility === Window.Windowed) State.windowX = x
+    onYChanged: if (window.ready && window.visibility === Window.Windowed) State.windowY = y
+    onVisibilityChanged: if (window.ready) State.windowMaximized = visibility === Window.Maximized
 
     RowLayout {
         anchors.fill: parent
@@ -597,29 +933,34 @@ ApplicationWindow {
         Sidebar {
             id: sidebar
             Layout.fillHeight: true
-            Layout.preferredWidth: 232
+            // Collapses to a narrow strip on a narrow window (see Sidebar's
+            // `compact`): the labels and cookie text hide, the rail stays.
+            Layout.preferredWidth: window.width >= 1020 ? 232 : 64
+            compact: window.width < 1020
 
             activeView: window.view
             activeProvider: window.provider
+            activePlaylistId: window.playlistId
 
             onSearchRequested: {
                 window.view = "search"
                 window.viewTitle = qsTr("Search")
+                window.playlistId = ""
                 searchField.forceActiveFocus()
                 searchField.selectAll()
             }
             onProviderSelected: (name) => {
                 window.provider = name
+                // The rows on screen belong to the previous catalog; leaving
+                // them under the new placeholder (and next to its results
+                // when they land) reads as one mixed list. Clear them.
+                window.clearResults()
+                window.appendResults = false
+                window.radioPending = ""
+                window.statusLine = ""
                 searchField.forceActiveFocus()
             }
-            onPlaylistRequested: (id, title) => {
-                // Liked Music and Watch Later are YouTube Music's own account
-                // views, so asking for one also points the search box at it.
-                window.provider = "ytmusic"
-                window.view = "playlist"
-                window.viewTitle = title
-                YtMusic.loadPlaylist(id)
-            }
+            onPlaylistRequested: (id, title) => window.showPlaylist(id, title)
             onQueueRequested: {
                 window.view = "queue"
                 window.viewTitle = qsTr("Queue")
@@ -771,11 +1112,29 @@ ApplicationWindow {
                     selected: ListView.isCurrentItem
                     removable: true
                     webUrl: model.webUrl !== undefined ? model.webUrl : ""
+                    albumId: model.playlistId !== undefined && model.playlistId ? model.playlistId
+                             : (model.albumId !== undefined ? model.albumId : "")
+                    trackSource: model.source !== undefined ? model.source : ""
+                    trackId: model.id !== undefined ? model.id : ""
                     onActivated: window.playIndex(model.index)
                     onEnqueueRequested: window.enqueue(queue, model.index)
                     onPlayNextRequested: window.playNext(queue, model.index)
                     onRemoveRequested: window.removeFromQueue(model.index)
                     onOpenPageRequested: if (model.webUrl) Qt.openUrlExternally(model.webUrl)
+                    onAlbumRequested: window.openAlbum(trackSource, albumId, model.album !== undefined ? model.album : model.title)
+                    onRadioRequested: window.startRadio(queue.get(model.index), "append")
+                }
+
+                Text {
+                    anchors.centerIn: parent
+                    visible: queueView.count === 0
+                    width: parent.width - 80
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    text: qsTr("Queue is empty — click a track, enqueue some rows, or drop files here.")
+                    color: Theme.subtle
+                    font.family: Theme.fontFamily
+                    font.pixelSize: 13
                 }
             }
 
@@ -797,12 +1156,38 @@ ApplicationWindow {
                     playable: model.url !== undefined && model.url.length > 0
                     selected: ListView.isCurrentItem
                     webUrl: model.webUrl !== undefined ? model.webUrl : ""
+                    albumId: model.playlistId !== undefined && model.playlistId ? model.playlistId
+                             : (model.albumId !== undefined ? model.albumId : "")
+                    trackSource: model.source !== undefined ? model.source : ""
+                    trackId: model.id !== undefined ? model.id : ""
                     playing: window.currentTrack !== null
                              && window.currentTrack.url === model.url
                     onActivated: window.activateTrack(results, model.index)
                     onEnqueueRequested: window.enqueue(results, model.index)
                     onPlayNextRequested: window.playNext(results, model.index)
                     onOpenPageRequested: if (model.webUrl) Qt.openUrlExternally(model.webUrl)
+                    onAlbumRequested: window.openAlbum(trackSource, albumId, model.album !== undefined ? model.album : model.title)
+                    onRadioRequested: window.startRadioFrom(results, model.index)
+                }
+
+                // Next page of an Apple/SoundCloud search (YouTube Music pages
+                // by continuation token; see loadMoreResults).
+                footer: Item {
+                    height: loadMoreText.visible ? loadMoreText.implicitHeight + 18 : 0
+                    width: resultView.width
+                    Text {
+                        id: loadMoreText
+                        anchors.centerIn: parent
+                        visible: resultView.count > 0 && window.provider !== "ytmusic"
+                                 && !(YtMusic.busy || AppleMusic.busy || SoundCloud.busy)
+                        text: qsTr("LOAD MORE RESULTS")
+                        color: Theme.accent
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 11
+                        font.letterSpacing: 2
+                        HoverHandler { cursorShape: Qt.PointingHandCursor }
+                        TapHandler { onTapped: window.loadMoreResults() }
+                    }
                 }
 
                 // A list with nothing in it says why, rather than looking broken.
@@ -825,7 +1210,10 @@ ApplicationWindow {
         NowPlaying {
             id: nowPlaying
             Layout.fillHeight: true
-            Layout.preferredWidth: 344
+            // Hidden on a narrow window instead of forcing the old 1140 floor:
+            // the list is the app, the panel is chrome.
+            Layout.preferredWidth: window.width >= 1020 ? 344 : 0
+            visible: window.width >= 1020
             track: window.currentTrack
             playing: Player.playing && !Player.paused
             surfaceOpen: window.appleWebOpen
@@ -848,6 +1236,7 @@ ApplicationWindow {
 
         onPreviousRequested: window.advance(-1)
         onNextRequested: window.advance(1)
+        onPlayPauseRequested: window.togglePlayPause()
         onShuffleToggled: window.shuffle = !window.shuffle
         onRepeatCycled: window.repeatMode = (window.repeatMode + 1) % 3
         onQueueRequested: {
@@ -887,6 +1276,7 @@ ApplicationWindow {
         id: milkdropWindow
         trackTitle: window.currentTrack ? window.currentTrack.title : ""
         trackArtist: window.currentTrack ? window.currentTrack.artist : ""
+        onPlayPauseRequested: window.togglePlayPause()
     }
 
     // Opening it is one gate: a box without projectM (or without the preset set)
@@ -903,19 +1293,25 @@ ApplicationWindow {
     // Every plain-key shortcut is switched off while the DRM surface is up: the
     // panel is a web page with a sign-in form, and an application-wide Space or F
     // would eat the keystroke the user is typing into Apple's own fields.
-    Shortcut { sequence: "Space"; context: Qt.ApplicationShortcut; enabled: !window.appleWebOpen; onActivated: Player.togglePause() }
-    Shortcut { sequence: "Right"; context: Qt.ApplicationShortcut; enabled: !window.appleWebOpen; onActivated: Player.seekRelative(5) }
-    Shortcut { sequence: "Left"; context: Qt.ApplicationShortcut; enabled: !window.appleWebOpen; onActivated: Player.seekRelative(-5) }
-    Shortcut { sequence: "Ctrl+Right"; context: Qt.ApplicationShortcut; onActivated: window.advance(1) }
-    Shortcut { sequence: "Ctrl+Left"; context: Qt.ApplicationShortcut; onActivated: window.advance(-1) }
-    Shortcut { sequence: "Ctrl+L"; context: Qt.ApplicationShortcut; enabled: !window.appleWebOpen; onActivated: searchField.forceActiveFocus() }
+    // Window-scoped, not application-scoped: with the Milkdrop window focused,
+    // an application Space here AND the visualizer window's own Space both
+    // fired togglePause — pause and unpause in the same keypress. Window
+    // shortcuts fire only under their own window, so each surface's keys mean
+    // one thing. Ctrl+Q and Escape stay application-wide below (quit/close
+    // must work from any surface).
+    Shortcut { sequence: "Space"; context: Qt.WindowShortcut; enabled: !window.appleWebOpen; onActivated: window.togglePlayPause() }
+    Shortcut { sequence: "Right"; context: Qt.WindowShortcut; enabled: !window.appleWebOpen; onActivated: Player.seekRelative(5) }
+    Shortcut { sequence: "Left"; context: Qt.WindowShortcut; enabled: !window.appleWebOpen; onActivated: Player.seekRelative(-5) }
+    Shortcut { sequence: "Ctrl+Right"; context: Qt.WindowShortcut; enabled: !window.appleWebOpen; onActivated: window.advance(1) }
+    Shortcut { sequence: "Ctrl+Left"; context: Qt.WindowShortcut; enabled: !window.appleWebOpen; onActivated: window.advance(-1) }
+    Shortcut { sequence: "Ctrl+L"; context: Qt.WindowShortcut; enabled: !window.appleWebOpen; onActivated: { searchField.forceActiveFocus(); searchField.selectAll() } }
     Shortcut { sequence: "Ctrl+Q"; context: Qt.ApplicationShortcut; onActivated: Qt.quit() }
-    Shortcut { sequence: "?"; context: Qt.ApplicationShortcut; onActivated: help.visible = !help.visible }
+    Shortcut { sequence: "?"; context: Qt.WindowShortcut; enabled: !window.appleWebOpen; onActivated: help.visible = !help.visible }
     // V: the Milkdrop window (the transport has the same control, so the feature
     // is discoverable without reading the key list).
     Shortcut {
         sequence: "V"
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: !window.appleWebOpen
         onActivated: window.toggleMilkdrop()
     }
@@ -924,42 +1320,42 @@ ApplicationWindow {
     // caret is in it (searching must not also play a row).
     Shortcut {
         sequence: "Down"
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: !window.appleWebOpen && !searchField.activeFocus
         onActivated: window.moveSelection(1)
     }
     Shortcut {
         sequence: "Up"
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: !window.appleWebOpen && !searchField.activeFocus
         onActivated: window.moveSelection(-1)
     }
     Shortcut {
         sequence: "Return"
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: !window.appleWebOpen && !searchField.activeFocus
         onActivated: window.activateSelection()
     }
-    // Volume without the mouse, and a mute that says what it did.
+    // Volume without the mouse, and a mute that remembers the level it took.
     Shortcut {
         sequence: "M"
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: !window.appleWebOpen
         onActivated: {
-            Player.setVolumeFromQml(Player.volume > 0 ? 0 : 100)
+            Player.toggleMute()
             window.statusLine = Player.volume > 0 ? qsTr("volume %1").arg(Player.volume)
                                                  : qsTr("muted")
         }
     }
     Shortcut {
         sequence: "+"
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: !window.appleWebOpen
         onActivated: Player.setVolumeFromQml(Player.volume + 5)
     }
     Shortcut {
         sequence: "-"
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: !window.appleWebOpen
         onActivated: Player.setVolumeFromQml(Player.volume - 5)
     }
@@ -980,7 +1376,7 @@ ApplicationWindow {
     // F: the full track for what is playing (an Apple preview), in-window.
     Shortcut {
         sequence: "F"
-        context: Qt.ApplicationShortcut
+        context: Qt.WindowShortcut
         enabled: !window.appleWebOpen
         onActivated: window.openFullTrackForCurrent()
     }
@@ -993,7 +1389,9 @@ ApplicationWindow {
             for (let i = 0; i < drop.urls.length; ++i) {
                 const url = drop.urls[i]
                 queue.append({
-                    "title": url.toString().split("/").pop(),
+                    // file:// URLs percent-encode spaces etc; decode for the
+                    // title the user reads (the url itself stays encoded).
+                    "title": decodeURIComponent(url.toString().split("/").pop()),
                     "artist": "",
                     "duration": "",
                     "thumbnail": "",

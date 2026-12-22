@@ -47,6 +47,11 @@ Rectangle {
                 source: panel.track && panel.track.thumbnail ? panel.track.thumbnail : ""
                 fillMode: Image.PreserveAspectCrop
                 asynchronous: true
+                // Decode at display size, not catalog size: Apple serves
+                // 900px art for a 296px box, and the full decode is paid on
+                // every track change.
+                sourceSize.width: 600
+                sourceSize.height: 600
                 visible: status === Image.Ready
             }
 
@@ -142,10 +147,38 @@ Rectangle {
             }
         }
 
+        // Why there is no in-window full track, when there is none: the CDM
+        // line from --widevine-status (or the build line), instead of the
+        // generic "opens in your browser" alone.
+        Text {
+            Layout.fillWidth: true
+            visible: panel.track !== null && panel.track.source === "apple"
+                     && !panel.fullTrackAvailable && Startup.appleWebCdm.length > 0
+            text: Startup.appleWebCdm
+            color: Theme.subtle
+            font.family: Theme.fontFamily
+            font.pixelSize: 10
+            wrapMode: Text.WordWrap
+        }
+
+        // The engine's current complaint, held here until playback succeeds
+        // again (Player clears it on a new attempt) instead of vanishing with
+        // the next status-line update.
+        Text {
+            Layout.fillWidth: true
+            visible: Player.lastError.length > 0
+            text: Player.lastError
+            color: Theme.red
+            font.family: Theme.fontFamily
+            font.pixelSize: 10
+            wrapMode: Text.WordWrap
+        }
+
         // Where this came from, which is the one piece of provenance the panel can
         // honestly report (the queue itself lives in Main.qml).
         Text {
             Layout.fillWidth: true
+            visible: Player.lastError.length === 0
             text: panel.sourceLabel()
             color: Theme.subtle
             font.family: Theme.fontFamily

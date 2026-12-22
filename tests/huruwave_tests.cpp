@@ -1,8 +1,10 @@
 #include <QtTest>
+#include <QSignalSpy>
 
 #include <QDBusObjectPath>
 #include <QDir>
 #include <QFile>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 
 #include "applemusic.h"
@@ -11,6 +13,8 @@
 #include "config.h"
 #include "milkdrop.h"
 #include "mpris.h"
+#include "player.h"
+#include "singleinstance.h"
 #include "soundcloud.h"
 #include "startup.h"
 #include "state.h"
@@ -46,6 +50,12 @@ private slots:
     void countsWholeStereoFrames();
     void trimsToWholeStereoFrames();
     void capturesAndReleasesTheAudioTap();
+    void milkdropReportsDeadCapture();
+    void playerTalksToFakeEngine();
+    void playerReportsDeadEngine();
+    void forwardsSecondLaunchPayloads();
+    void parsesAmpApiAlbumPayload();
+    void formatsLongDurations();
     void dropsGarbledCavaFrames();
     void findsTheWidevineCdm();
     void readsTheAppleSessionJar();
@@ -155,8 +165,28 @@ void HuruwaveTests::parsesYtMusicSearchPayload()
                     flexColumn({QStringLiteral("Song"), QStringLiteral("0:38"),
                                 QStringLiteral("832K plays")})}}};
 
+    // Shape 3: an album row — no video id anywhere, the identity is the
+    // browse endpoint's MPREb… id. It must surface as an album row (with a
+    // playlistId to open), not be dropped: searching an album name shows
+    // albums, and dropping them showed none.
+    const QJsonObject albumRow{
+        {QStringLiteral("navigationEndpoint"),
+         QJsonObject{{QStringLiteral("browseEndpoint"),
+                      QJsonObject{{QStringLiteral("browseId"), QStringLiteral("MPREb123")}} }}},
+        {QStringLiteral("thumbnail"),
+         QJsonObject{{QStringLiteral("musicThumbnailRenderer"),
+                      QJsonObject{{QStringLiteral("thumbnail"),
+                                   QJsonObject{{QStringLiteral("thumbnails"),
+                                                QJsonArray{QJsonObject{{QStringLiteral("url"),
+                                                                          QStringLiteral("https://example.test/album.jpg")}}}}}}}}}},
+        {QStringLiteral("flexColumns"),
+         QJsonArray{flexColumn({QStringLiteral("Music Has the Right to Children")}),
+                    flexColumn({QStringLiteral("Album"), QStringLiteral("Boards of Canada"),
+                                QStringLiteral("1998")})}}};
+
     const QJsonArray rows{QJsonObject{{QStringLiteral("musicResponsiveListItemRenderer"), songRow}},
-                          QJsonObject{{QStringLiteral("musicResponsiveListItemRenderer"), videoRow}}};
+                          QJsonObject{{QStringLiteral("musicResponsiveListItemRenderer"), videoRow}},
+                          QJsonObject{{QStringLiteral("musicResponsiveListItemRenderer"), albumRow}}};
     const QJsonObject shelf{{QStringLiteral("contents"), rows}};
     const QJsonObject sectionList{{QStringLiteral("contents"), QJsonArray{shelf}}};
     const QJsonObject tabContent{{QStringLiteral("content"),
@@ -171,7 +201,7 @@ void HuruwaveTests::parsesYtMusicSearchPayload()
     QVERIFY(!encoded.isEmpty());
 
     const QVariantList tracks = YtMusic::parseSearchResponse(encoded);
-    QCOMPARE(tracks.size(), 2);
+    QCOMPARE(tracks.size(), 3);
 
     const QVariantMap result0 = tracks.at(0).toMap();
     QCOMPARE(result0.value(QStringLiteral("id")).toString(), QStringLiteral("4CE29HLQSnk"));
@@ -187,6 +217,18 @@ void HuruwaveTests::parsesYtMusicSearchPayload()
     // "Song" and "832K plays" must not be mistaken for the artist.
     QCOMPARE(result1.value(QStringLiteral("artist")).toString(), QString());
     QCOMPARE(result1.value(QStringLiteral("duration")).toString(), QStringLiteral("0:38"));
+
+    // The album row: unplayable as audio, but carrying playlistId + webUrl so
+    // activating it loads the album in-app.
+    const QVariantMap result2 = tracks.at(2).toMap();
+    QCOMPARE(result2.value(QStringLiteral("playlistId")).toString(), QStringLiteral("MPREb123"));
+    QCOMPARE(result2.value(QStringLiteral("playable")).toBool(), false);
+    QVERIFY(result2.value(QStringLiteral("url")).toString().isEmpty());
+    QCOMPARE(result2.value(QStringLiteral("artist")).toString(), QStringLiteral("Boards of Canada"));
+    QCOMPARE(result2.value(QStringLiteral("thumbnail")).toString(),
+             QStringLiteral("https://example.test/album.jpg"));
+    QVERIFY(result2.value(QStringLiteral("webUrl")).toString()
+                .endsWith(QStringLiteral("list=MPREb123")));
 
     // Garbage in must not produce phantom tracks.
     QVERIFY(YtMusic::parseSearchResponse(QByteArrayLiteral("not json")).isEmpty());
@@ -659,6 +701,16 @@ void HuruwaveTests::readsConfigValues()
     QCOMPARE(Config::readFrom(path, QStringLiteral("commented")), QStringLiteral("0.5"));
     QCOMPARE(Config::readFrom(path, QStringLiteral("spaced")), QStringLiteral("bare-value"));
     QVERIFY(Config::readFrom(path, QStringLiteral("missing")).isEmpty());
+
+    // A `#` inside quotes is part of the value, not a comment start (the old
+    // non-greedy parser truncated `"a#b"` to `"a`).
+    const QString hashPath = dir.path() + QStringLiteral("/hash.toml");
+    QFile hashFile(hashPath);
+    QVERIFY(hashFile.open(QIODevice::WriteOnly | QIODevice::Text));
+    hashFile.write("cookies_from = \"/home/you/#weird/cookies.txt\" # trailing comment\n");
+    hashFile.close();
+    QCOMPARE(Config::readFrom(hashPath, QStringLiteral("cookies_from")),
+             QStringLiteral("/home/you/#weird/cookies.txt"));
     // A key that merely starts the same way must not match.
     QVERIFY(Config::readFrom(path, QStringLiteral("cook")).isEmpty());
 }
@@ -906,6 +958,30 @@ void HuruwaveTests::remembersStateAcrossRuns()
         // remembered on its own, not inferred from the main window.
         QVERIFY(second.milkdropFullscreen());
 
+        // The resumable queue + window placement ride the same document.
+        second.setQueue(QVariantList{
+            QVariantMap{{QStringLiteral("title"), QStringLiteral("First")},
+                        {QStringLiteral("artist"), QStringLiteral("A")},
+                        {QStringLiteral("url"), QStringLiteral("file:///a.mp3")}},
+            QVariantMap{{QStringLiteral("title"), QStringLiteral("Second")},
+                        {QStringLiteral("artist"), QStringLiteral("B")},
+                        {QStringLiteral("url"), QStringLiteral("file:///b.mp3")}}});
+        second.setQueueIndex(1);
+        second.setWindowX(640);
+        second.setWindowY(480);
+        second.setWindowMaximized(true);
+        second.flush();
+        {
+            State restored(path);
+            QCOMPARE(restored.queue().size(), 2);
+            QCOMPARE(restored.queue().at(1).toMap().value(QStringLiteral("title")).toString(),
+                     QStringLiteral("Second"));
+            QCOMPARE(restored.queueIndex(), 1);
+            QCOMPARE(restored.windowX(), 640);
+            QCOMPARE(restored.windowY(), 480);
+            QVERIFY(restored.windowMaximized());
+        }
+
         // Out of range is clamped rather than adopted: a hand-edited file must not
         // set a volume mpv refuses or a window too small for the layout to draw.
         second.setVolume(1000);
@@ -1135,6 +1211,271 @@ void HuruwaveTests::capturesAndReleasesTheAudioTap()
     QVERIFY(!milkdrop.captureRunning());
     // The buffer is cleared on close, so reopening cannot replay stale audio.
     QCOMPARE(milkdrop.takePcm(frames, 64), 0);
+}
+
+// A capture that starts and immediately exits (monitor device gone) used to
+// freeze the visuals silently: only errorOccurred was connected, and a clean
+// exit never raises it. The finished handler must report it via audioStatus.
+void HuruwaveTests::milkdropReportsDeadCapture()
+{
+#ifndef HURUWAVE_MILKDROP
+    QSKIP("this build has no projectM (HURUWAVE_MILKDROP=OFF)");
+#endif
+    if (QStandardPaths::findExecutable(QStringLiteral("python3")).isEmpty())
+        QSKIP("no python3 for the stub capture");
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString script = dir.filePath(QStringLiteral("dead-capture.sh"));
+    QFile file(script);
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text));
+    file.write("#!/bin/sh\nexit 0\n");
+    file.close();
+    QVERIFY(QFile::setPermissions(script, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+
+    const QString presets = dir.filePath(QStringLiteral("presets"));
+    QVERIFY(QDir().mkpath(presets));
+    Milkdrop milkdrop(nullptr, script, presets, QStringLiteral("stub.monitor"));
+    QVERIFY(milkdrop.available());
+
+    milkdrop.setOpen(true);
+    QTRY_VERIFY_WITH_TIMEOUT(!milkdrop.audioStatus().isEmpty(), 5000);
+    QVERIFY(milkdrop.audioStatus().contains(QStringLiteral("stopped")));
+    milkdrop.setOpen(false);
+}
+
+// The mpv IPC protocol, exercised against a fake mpv that speaks it:
+// observe_property registrations get canned values back, loadfile flips
+// idle-active and reports duration/position, then end-file/eof must surface
+// as finished() (which is what advances the queue). Player's injectable
+// binary/socket seam existed for exactly this and had no test.
+void HuruwaveTests::playerTalksToFakeEngine()
+{
+    if (QStandardPaths::findExecutable(QStringLiteral("python3")).isEmpty())
+        QSKIP("no python3 for the fake mpv");
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString script = dir.filePath(QStringLiteral("fake-mpv"));
+    QFile file(script);
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text));
+    file.write(R"PY(#!/usr/bin/env python3
+import json, os, socket, sys, threading
+path = None
+for a in sys.argv[1:]:
+    if a.startswith("--input-ipc-server="):
+        path = a.split("=", 1)[1]
+if path is None:
+    sys.exit(2)
+try:
+    os.unlink(path)
+except FileNotFoundError:
+    pass
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(path)
+srv.listen(1)
+conn, _ = srv.accept()
+f = conn.makefile("rwb", buffering=0)
+lock = threading.Lock()
+def send(obj):
+    with lock:
+        f.write((json.dumps(obj) + "\n").encode())
+def event(name, data):
+    send({"event": "property-change", "name": name, "data": data})
+def end_after():
+    threading.Event().wait(0.3)
+    send({"event": "end-file", "reason": "eof"})
+canned = {"time-pos": 12.5, "duration": 100.0, "pause": False, "volume": 100, "media-title": "Fake Title", "idle-active": True}
+while True:
+    raw = f.readline()
+    if not raw:
+        break
+    if not raw.strip():
+        continue
+    req = json.loads(raw)
+    cmd = req.get("command", [])
+    send({"error": "success", "request_id": req.get("request_id", 0)})
+    if not cmd:
+        continue
+    if cmd[0] == "observe_property" and len(cmd) >= 3:
+        prop = cmd[2]
+        if prop in canned:
+            event(prop, canned[prop])
+    elif cmd[0] == "loadfile":
+        event("idle-active", False)
+        event("duration", 100.0)
+        event("time-pos", 12.5)
+        threading.Thread(target=end_after, daemon=True).start()
+    elif cmd[0] == "quit":
+        break
+)PY");
+    file.close();
+    QVERIFY(QFile::setPermissions(script, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+
+    Player player(nullptr, script, dir.filePath(QStringLiteral("mpv.sock")));
+    QSignalSpy finishedSpy(&player, &Player::finished);
+
+    player.begin();
+    player.play(QStringLiteral("fake://one"));
+
+    QTRY_COMPARE_WITH_TIMEOUT(player.duration(), 100.0, 5000);
+    QTRY_COMPARE_WITH_TIMEOUT(player.position(), 12.5, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(player.playing(), 5000);
+    QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 1, 5000);
+}
+
+// An engine that exits immediately used to leave Player mute: nothing
+// observed QProcess::finished, the socket retries spun against a corpse,
+// and the window showed no error. It must now report (and restart backed-off).
+void HuruwaveTests::playerReportsDeadEngine()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString script = dir.filePath(QStringLiteral("dead-mpv.sh"));
+    QFile file(script);
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text));
+    file.write("#!/bin/sh\nexit 3\n");
+    file.close();
+    QVERIFY(QFile::setPermissions(script, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+
+    Player player(nullptr, script, dir.filePath(QStringLiteral("mpv.sock")));
+    player.play(QStringLiteral("fake://one"));
+    QTRY_VERIFY_WITH_TIMEOUT(!player.lastError().isEmpty(), 8000);
+}
+
+// A second launch's payload (files/search/playlist/apple-web) must reach the
+// running instance intact — the old protocol was a bare "raise\n" and the
+// request was silently discarded.
+void HuruwaveTests::forwardsSecondLaunchPayloads()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("instance.sock"));
+
+    SingleInstance first(path);
+    QVERIFY(first.listen());
+    QSignalSpy urlsSpy(&first, &SingleInstance::urlsRequested);
+    QSignalSpy searchSpy(&first, &SingleInstance::searchRequested);
+    QSignalSpy playlistSpy(&first, &SingleInstance::playlistRequested);
+    QSignalSpy appleWebSpy(&first, &SingleInstance::appleWebRequested);
+
+    const QByteArray payload = "raise\n"
+                               "urls\tfile:///a.mp3\thttps://x.test/watch?v=1\n"
+                               "search\tboards of canada\tapple\n"
+                               "playlist\tLM\n"
+                               "appleweb\tmusic.apple.com/gb/album/x/1\n";
+    QVERIFY(SingleInstance::requestRaise(path, payload));
+
+    QTRY_COMPARE_WITH_TIMEOUT(urlsSpy.count(), 1, 5000);
+    QCOMPARE(urlsSpy.first().at(0).toStringList(),
+             QStringList{QStringLiteral("file:///a.mp3"), QStringLiteral("https://x.test/watch?v=1")});
+    QTRY_COMPARE_WITH_TIMEOUT(searchSpy.count(), 1, 5000);
+    QCOMPARE(searchSpy.first().at(0).toString(), QStringLiteral("boards of canada"));
+    QCOMPARE(searchSpy.first().at(1).toString(), QStringLiteral("apple"));
+    QTRY_COMPARE_WITH_TIMEOUT(playlistSpy.count(), 1, 5000);
+    QCOMPARE(playlistSpy.first().at(0).toString(), QStringLiteral("LM"));
+    QTRY_COMPARE_WITH_TIMEOUT(appleWebSpy.count(), 1, 5000);
+    QCOMPARE(appleWebSpy.first().at(0).toString(), QStringLiteral("music.apple.com/gb/album/x/1"));
+}
+
+// The amp-api album resource: track list under relationships.tracks, with the
+// album's own identity filling what individual songs omit.
+void HuruwaveTests::parsesAmpApiAlbumPayload()
+{
+    auto song = [](const QString &id, const QString &title, qint64 milliseconds,
+                   const QString &previewUrl) {
+        QJsonObject attributes{
+            {QStringLiteral("name"), title},
+            {QStringLiteral("artistName"), QStringLiteral("Boards of Canada")},
+            {QStringLiteral("albumName"), QStringLiteral("Music Has the Right to Children")},
+            {QStringLiteral("durationInMillis"), static_cast<double>(milliseconds)},
+            {QStringLiteral("artwork"),
+             QJsonObject{{QStringLiteral("url"),
+                          QStringLiteral("https://is1-ssl.mzstatic.com/image/thumb/Music/abc/"
+                                         "cover.jpg/{w}x{h}bb.jpg")}}},
+            {QStringLiteral("url"), QStringLiteral("https://music.apple.com/gb/song/x/") + id}};
+        if (!previewUrl.isEmpty()) {
+            attributes.insert(QStringLiteral("previews"),
+                              QJsonArray{QJsonObject{{QStringLiteral("url"), previewUrl}}});
+        }
+        return QJsonObject{{QStringLiteral("id"), id},
+                           {QStringLiteral("type"), QStringLiteral("songs")},
+                           {QStringLiteral("attributes"), attributes}};
+    };
+
+    const QJsonObject album{
+        {QStringLiteral("id"), QStringLiteral("281116024")},
+        {QStringLiteral("type"), QStringLiteral("albums")},
+        {QStringLiteral("attributes"),
+         QJsonObject{{QStringLiteral("name"), QStringLiteral("Music Has the Right to Children")},
+                     {QStringLiteral("artistName"), QStringLiteral("Boards of Canada")},
+                     {QStringLiteral("artwork"),
+                      QJsonObject{{QStringLiteral("url"),
+                                   QStringLiteral("https://is1-ssl.mzstatic.com/image/thumb/Music/abc/"
+                                                  "cover.jpg/{w}x{h}bb.jpg")}}}}},
+        {QStringLiteral("relationships"),
+         QJsonObject{{QStringLiteral("tracks"),
+                      QJsonObject{{QStringLiteral("data"),
+                                   QJsonArray{song(QStringLiteral("1"), QStringLiteral("Olson"),
+                                                   3725000,
+                                                   QStringLiteral("https://audio.test/olson.m4a")),
+                                              song(QStringLiteral("2"), QStringLiteral("Roygbiv"),
+                                                   152000, QString())}}}}}}};
+    const QJsonObject payload{{QStringLiteral("data"), QJsonArray{album}}};
+
+    const QVariantList tracks =
+        AppleMusic::parseAlbum(QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    QCOMPARE(tracks.size(), 2);
+
+    const QVariantMap first = tracks.at(0).toMap();
+    QCOMPARE(first.value(QStringLiteral("title")).toString(), QStringLiteral("Olson"));
+    QCOMPARE(first.value(QStringLiteral("album")).toString(),
+             QStringLiteral("Music Has the Right to Children"));
+    QCOMPARE(first.value(QStringLiteral("albumId")).toString(), QStringLiteral("281116024"));
+    QCOMPARE(first.value(QStringLiteral("duration")).toString(), QStringLiteral("1:02:05"));
+    QCOMPARE(first.value(QStringLiteral("playable")).toBool(), true);
+    QVERIFY(first.value(QStringLiteral("thumbnail")).toString().endsWith(
+        QStringLiteral("900x900bb.jpg")));
+
+    QCOMPARE(tracks.at(1).toMap().value(QStringLiteral("playable")).toBool(), false);
+
+    QVERIFY(AppleMusic::parseAlbum(QByteArrayLiteral("not json")).isEmpty());
+    QVERIFY(AppleMusic::parseAlbum(QByteArrayLiteral("{}")).isEmpty());
+    QVERIFY(AppleMusic::parseAlbum(QByteArrayLiteral("{\"data\":[]}")).isEmpty());
+}
+
+// One hour-plus duration through every provider's formatter. Apple's copy
+// lacked the hours branch and rendered "62:05" for a 1h2m track.
+void HuruwaveTests::formatsLongDurations()
+{
+    const QJsonObject scTrack{
+        {QStringLiteral("kind"), QStringLiteral("track")},
+        {QStringLiteral("id"), 7},
+        {QStringLiteral("title"), QStringLiteral("Long")},
+        {QStringLiteral("duration"), 3725000},
+        {QStringLiteral("permalink_url"), QStringLiteral("https://soundcloud.com/x/long")},
+        {QStringLiteral("streamable"), true},
+        {QStringLiteral("user"), QJsonObject{{QStringLiteral("username"), QStringLiteral("X")}}}};
+    const QJsonObject scPayload{{QStringLiteral("collection"), QJsonArray{scTrack}}};
+    const QVariantList sc =
+        SoundCloud::parseSearch(QJsonDocument(scPayload).toJson(QJsonDocument::Compact));
+    QCOMPARE(sc.size(), 1);
+    QCOMPARE(sc.at(0).toMap().value(QStringLiteral("duration")).toString(),
+             QStringLiteral("1:02:05"));
+
+    const QJsonObject itunesTrack{
+        {QStringLiteral("trackName"), QStringLiteral("Long")},
+        {QStringLiteral("trackId"), 9},
+        {QStringLiteral("trackTimeMillis"), 3725000},
+        {QStringLiteral("previewUrl"), QStringLiteral("https://audio.test/long.m4a")}};
+    const QJsonObject itunesPayload{{QStringLiteral("results"), QJsonArray{itunesTrack}}};
+    const QVariantList apple =
+        AppleMusic::parseResults(QJsonDocument(itunesPayload).toJson(QJsonDocument::Compact));
+    QCOMPARE(apple.size(), 1);
+    QCOMPARE(apple.at(0).toMap().value(QStringLiteral("duration")).toString(),
+             QStringLiteral("1:02:05"));
+
+    QCOMPARE(YtMusic::formatDuration(QStringLiteral("3725")), QStringLiteral("1:02:05"));
 }
 
 QTEST_MAIN(HuruwaveTests)

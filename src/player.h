@@ -42,6 +42,17 @@ public:
     void setVolume(int volume);
     // Also callable from QML (the wheel handler on the volume readout).
     Q_INVOKABLE void setVolumeFromQml(int volume) { setVolume(volume); }
+    // Mute that remembers: muting stores the level, unmuting restores it (the old
+    // behaviour restored to 100 whatever you had).
+    Q_INVOKABLE void toggleMute();
+
+    // Starts the engine. Called by main() once the cookie source and volume are
+    // configured; also called lazily by the first command (play/seek/…), so a
+    // Player assembled in a test never needs it. Starting lazily is what avoids
+    // the old startup dance — mpv launched with no cookies, then killed and
+    // relaunched once the real cookie source arrived — and every launch paid a
+    // synchronous waitForStarted() for the privilege.
+    void begin();
 
     // `cookiesFile` / `cookiesFromBrowser` are passed straight to yt-dlp through
     // mpv's raw options; either may be empty.
@@ -69,10 +80,13 @@ signals:
     // Playback of the current entry ran to its end (reason=eof), which is what
     // advances the queue.
     void finished();
-    void started();
 
 private:
     void startEngine();
+    void handleStarted();
+    void handleFinished(int exitCode, QProcess::ExitStatus status);
+    void handleProcessError(QProcess::ProcessError error);
+    void scheduleRestart();
     void send(const QJsonArray &command, bool withRequestId = true);
     void flushPending();
     void handleLine(const QByteArray &line);
@@ -93,8 +107,20 @@ private:
     // here instead of being written into a closed device and lost.
     QList<QByteArray> m_pending;
     QTimer m_reconnect;
+    QTimer m_restart;
     int m_nextRequestId = 100;
     bool m_observed = false;
+    // Engine lifecycle. m_engineStarted means "we launched mpv and have not yet
+    // seen it exit"; m_stopping means the exit is ours (destructor); m_pending-
+    // Restart means the cookie source changed and the exit should relaunch.
+    // A crash is neither: it schedules a backed-off restart (up to five) instead
+    // of leaving the app silently deaf, which is what an unobserved QProcess
+    // exit used to do.
+    bool m_engineStarted = false;
+    bool m_stopping = false;
+    bool m_pendingRestart = false;
+    int m_restartAttempts = 0;
+    int m_preMuteVolume = 100;
 
     bool m_playing = false;
     bool m_paused = false;

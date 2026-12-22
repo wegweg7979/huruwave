@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QString>
 #include <QTimer>
+#include <QVariantList>
 
 // What the app remembers between runs: volume, which catalog the search box
 // points at, shuffle/repeat, and the window's size.
@@ -28,6 +29,18 @@ class State : public QObject {
     // says nothing about it.
     Q_PROPERTY(bool milkdropFullscreen READ milkdropFullscreen WRITE setMilkdropFullscreen
                    NOTIFY milkdropFullscreenChanged)
+    // The queue the user had assembled, and which entry was current, so a
+    // restart (or crash) resumes where listening stopped instead of starting
+    // from an empty window. Restored paused — playback never auto-starts.
+    Q_PROPERTY(QVariantList queue READ queue WRITE setQueue NOTIFY queueChanged)
+    Q_PROPERTY(int queueIndex READ queueIndex WRITE setQueueIndex NOTIFY queueIndexChanged)
+    // Main window placement. -1 = never recorded (compositor decides). The
+    // maximized flag is separate: a maximized window's x/y are the screen's,
+    // and persisting those as the windowed geometry would reopen huge.
+    Q_PROPERTY(int windowX READ windowX WRITE setWindowX NOTIFY windowXChanged)
+    Q_PROPERTY(int windowY READ windowY WRITE setWindowY NOTIFY windowYChanged)
+    Q_PROPERTY(bool windowMaximized READ windowMaximized WRITE setWindowMaximized
+                   NOTIFY windowMaximizedChanged)
 
 public:
     // The path is injectable so the tests never touch the user's own state.
@@ -39,7 +52,7 @@ public:
     // mpv refuses.
     static constexpr int kMinVolume = 0;
     static constexpr int kMaxVolume = 130;
-    static constexpr int kMinWidth = 1140;
+    static constexpr int kMinWidth = 820;
     static constexpr int kMaxWidth = 8000;
     static constexpr int kMinHeight = 560;
     static constexpr int kMaxHeight = 4000;
@@ -51,6 +64,11 @@ public:
     int windowWidth() const { return m_windowWidth; }
     int windowHeight() const { return m_windowHeight; }
     bool milkdropFullscreen() const { return m_milkdropFullscreen; }
+    QVariantList queue() const { return m_queue; }
+    int queueIndex() const { return m_queueIndex; }
+    int windowX() const { return m_windowX; }
+    int windowY() const { return m_windowY; }
+    bool windowMaximized() const { return m_windowMaximized; }
 
     void setVolume(int volume);
     void setProvider(const QString &provider);
@@ -59,6 +77,11 @@ public:
     void setWindowWidth(int width);
     void setWindowHeight(int height);
     void setMilkdropFullscreen(bool fullscreen);
+    void setQueue(const QVariantList &queue);
+    void setQueueIndex(int index);
+    void setWindowX(int x);
+    void setWindowY(int y);
+    void setWindowMaximized(bool maximized);
 
     // Writes the current values now, skipping the debounce (tests, and the
     // aboutToQuit path in main.cpp).
@@ -69,6 +92,10 @@ public:
 
     static QJsonObject toJson(int volume, const QString &provider, bool shuffle, int repeatMode,
                               int width, int height, bool milkdropFullscreen);
+    static QJsonObject toJson(int volume, const QString &provider, bool shuffle, int repeatMode,
+                              int width, int height, bool milkdropFullscreen,
+                              const QVariantList &queue, int queueIndex, int windowX, int windowY,
+                              bool windowMaximized);
 
 signals:
     void volumeChanged();
@@ -78,6 +105,11 @@ signals:
     void windowWidthChanged();
     void windowHeightChanged();
     void milkdropFullscreenChanged();
+    void queueChanged();
+    void queueIndexChanged();
+    void windowXChanged();
+    void windowYChanged();
+    void windowMaximizedChanged();
 
 private:
     void scheduleSave();
@@ -92,4 +124,9 @@ private:
     int m_windowWidth = 1180;
     int m_windowHeight = 720;
     bool m_milkdropFullscreen = false;
+    QVariantList m_queue;
+    int m_queueIndex = -1;
+    int m_windowX = -1;
+    int m_windowY = -1;
+    bool m_windowMaximized = false;
 };

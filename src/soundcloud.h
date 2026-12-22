@@ -52,6 +52,8 @@ public:
     static QStringList parseScriptUrls(const QByteArray &html);
 
     Q_INVOKABLE void search(const QString &query);
+    // Next page of the current search (QML appends).
+    Q_INVOKABLE void loadMore();
 
 signals:
     void busyChanged();
@@ -66,7 +68,7 @@ private:
     void fetchClientId(bool afterRefusal);
     void fetchNextScript();
     void requestSearch();
-    void finishSearch(QNetworkReply *reply, const QByteArray &body);
+    void abortReply(QNetworkReply *&slot);
     bool loadCachedClientId();
     void saveCachedClientId() const;
     void forgetClientId();
@@ -81,5 +83,6 @@ private:
     QString m_cachePath;
     QString m_pendingQuery;
     QString m_lastError;
+    int m_searchOffset = 0;
     bool m_retriedAuth = false;
 };

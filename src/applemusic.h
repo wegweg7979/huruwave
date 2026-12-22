@@ -2,6 +2,7 @@
 
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -51,7 +52,6 @@ public:
     QString lastError() const { return m_lastError; }
     // The storefront country, which decides what the catalog returns.
     QString region() const { return m_region; }
-    void setRegion(const QString &region);
     // "web" (amp-api) or "itunes" (the fallback). What served the last search.
     QString transport() const { return m_transport; }
 
@@ -65,8 +65,18 @@ public:
     static QVariantList parseSearch(const QByteArray &json);
     // The older iTunes Search API, kept for the fallback path.
     static QVariantList parseResults(const QByteArray &json);
+    // amp-api album resource: `data[0].relationships.tracks.data`.
+    static QVariantList parseAlbum(const QByteArray &json);
 
     Q_INVOKABLE void search(const QString &query);
+    // Next page of the current search (QML appends). No-op while busy or when
+    // nothing is pending.
+    Q_INVOKABLE void loadMore();
+    // The album with this catalog id, as its track list.
+    Q_INVOKABLE void loadAlbum(const QString &albumId);
+    // Re-reads the borrowed browser session (sign-in may have happened since
+    // launch). QML calls this whenever the DRM surface opens.
+    Q_INVOKABLE void refreshSession();
 
 signals:
     void busyChanged();
@@ -79,12 +89,22 @@ signals:
     void failed(const QString &message);
 
 private:
+    enum class PendingMode { Search, Album };
+
     void fail(const QString &message);
     void fetchDeveloperToken();
     void fetchBundle(const QString &path);
+    void abortPending();
+    void applyCatalogHeaders(QNetworkRequest &request) const;
+    // True when the 401 was handled by retrying (without session, or with a
+    // freshly scraped token); the retry re-dispatches by pending mode.
+    bool handleAuthRetry(int status);
     void requestSearch();
+    void requestAlbum();
     void requestItunesSearch();
+    void requestItunesAlbum();
     void finishSearch(QNetworkReply *reply);
+    void finishAlbum(QNetworkReply *reply);
     void finishItunesSearch(QNetworkReply *reply);
     void fallBackToItunes(const QString &why);
     QNetworkReply *get(const QUrl &url, int timeoutMs);
@@ -102,6 +122,9 @@ private:
     QString m_region = QStringLiteral("GB");
     QString m_transport = QStringLiteral("web");
     QString m_pendingQuery;
+    QString m_pendingAlbumId;
+    PendingMode m_mode = PendingMode::Search;
+    int m_searchOffset = 0;
     bool m_sendSession = true;
     bool m_retriedToken = false;
     bool m_retriedSession = false;

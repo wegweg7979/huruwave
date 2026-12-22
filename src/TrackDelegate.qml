@@ -28,12 +28,19 @@ Item {
     // Queue rows can be removed from it; results rows cannot.
     property bool removable: false
     property string webUrl: ""
+    // Catalog identity of the row, for the album/radio menu entries. albumId
+    // is an Apple catalog id or a YouTube Music playlist (album) id.
+    property string albumId: ""
+    property string trackSource: ""
+    property string trackId: ""
 
     signal activated()
     signal playNextRequested()
     signal enqueueRequested()
     signal removeRequested()
     signal openPageRequested()
+    signal albumRequested()
+    signal radioRequested()
 
     height: 46
 
@@ -125,6 +132,16 @@ Item {
             text: qsTr("Remove from queue")
             visible: row.removable
             onTriggered: row.removeRequested()
+        }
+        MenuItem {
+            text: qsTr("Play radio from here")
+            visible: row.playable && row.trackSource === "ytmusic" && row.trackId.length > 0
+            onTriggered: row.radioRequested()
+        }
+        MenuItem {
+            text: qsTr("Open album")
+            visible: row.albumId.length > 0
+            onTriggered: row.albumRequested()
         }
         MenuSeparator { visible: row.webUrl.length > 0 }
         MenuItem {

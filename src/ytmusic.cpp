@@ -1,8 +1,11 @@
 #include "ytmusic.h"
 
 #include "config.h"
+#include "duration.h"
 
+#include <QDateTime>
 #include <QDebug>
+#include <QStandardPaths>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -131,7 +134,50 @@ void collectSongs(const QJsonValue &node, QVariantList *out)
                              QStringLiteral("https://i.ytimg.com/vi/%1/mqdefault.jpg").arg(id));
                 track.insert(QStringLiteral("url"), QStringLiteral("https://music.youtube.com/watch?v=") + id);
                 out->append(track);
+            } else {
+            // An album row: no videoId, but a browse endpoint whose id is the
+            // album's (MPREb…). Surfaced as an unplayable row carrying
+            // playlistId, so activating it loads the album in-app (see
+            // Main.qml) instead of being silently dropped like before — a
+            // search for an album name used to show none of the albums.
+            const QString browseId = renderer.value(QStringLiteral("navigationEndpoint"))
+                                         .toObject()
+                                         .value(QStringLiteral("browseEndpoint"))
+                                         .toObject()
+                                         .value(QStringLiteral("browseId"))
+                                         .toString();
+            if (browseId.startsWith(QStringLiteral("MPREb"))) {
+                QString artist;
+                splitSubtitle(textOfColumn(renderer, 1), &artist, nullptr);
+                QString thumbnail;
+                const QJsonArray thumbs = renderer.value(QStringLiteral("thumbnail"))
+                                            .toObject()
+                                            .value(QStringLiteral("musicThumbnailRenderer"))
+                                            .toObject()
+                                            .value(QStringLiteral("thumbnail"))
+                                            .toObject()
+                                            .value(QStringLiteral("thumbnails"))
+                                            .toArray();
+                if (!thumbs.isEmpty())
+                    thumbnail = thumbs.last().toObject().value(QStringLiteral("url")).toString();
+
+                QVariantMap track;
+                track.insert(QStringLiteral("id"), browseId);
+                track.insert(QStringLiteral("title"), textOfColumn(renderer, 0));
+                track.insert(QStringLiteral("artist"), artist);
+                track.insert(QStringLiteral("album"), QString());
+                track.insert(QStringLiteral("duration"), QString());
+                track.insert(QStringLiteral("thumbnail"), thumbnail);
+                track.insert(QStringLiteral("url"), QString());
+                track.insert(QStringLiteral("playable"), false);
+                track.insert(QStringLiteral("playlistId"), browseId);
+                track.insert(QStringLiteral("webUrl"),
+                             QStringLiteral("https://music.youtube.com/playlist?list=") + browseId);
+                track.insert(QStringLiteral("source"), QStringLiteral("ytmusic"));
+                track.insert(QStringLiteral("kind"), QStringLiteral("album"));
+                out->append(track);
             }
+            }  // else (album row)
         }
         for (auto it = object.begin(); it != object.end(); ++it)
             collectSongs(it.value(), out);
@@ -146,9 +192,23 @@ void collectSongs(const QJsonValue &node, QVariantList *out)
 
 }  // namespace
 
-YtMusic::YtMusic(QObject *parent, const QString &binary)
-    : QObject(parent), m_binary(binary.isEmpty() ? QStringLiteral("yt-dlp") : binary)
+YtMusic::YtMusic(QObject *parent, const QString &binary, const QString &credentialsCachePath)
+    : QObject(parent),
+      m_binary(binary.isEmpty() ? QStringLiteral("yt-dlp") : binary),
+      m_credentialsCachePath(
+          credentialsCachePath.isEmpty()
+              ? QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation)
+                    + QStringLiteral("/huruwave/ytmusic-credentials.json")
+              : credentialsCachePath)
 {
+    m_ytdlpTimeout.setSingleShot(true);
+    connect(&m_ytdlpTimeout, &QTimer::timeout, this, [this] {
+        if (m_ytdlp.state() == QProcess::NotRunning || m_ytdlpSuperseded)
+            return;  // already being replaced by a newer request
+        m_ytdlpTimedOut = true;
+        fail(tr("%1 timed out").arg(m_currentRequest));
+        m_ytdlp.kill();
+    });
     connect(&m_ytdlp, &QProcess::readyReadStandardOutput, this, [this] {
         m_ytdlpOutput.append(m_ytdlp.readAllStandardOutput());
     });
@@ -158,6 +218,31 @@ YtMusic::YtMusic(QObject *parent, const QString &binary)
     });
     connect(&m_ytdlp, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this](int code, QProcess::ExitStatus) {
+                m_ytdlpTimeout.stop();
+                if (m_ytdlpSuperseded) {
+                    // We killed this run ourselves to start a newer one; its
+                    // partial output is not a result. Start the parked request
+                    // now that the process is really finished.
+                    m_ytdlpSuperseded = false;
+                    m_ytdlpTimedOut = false;
+                    m_ytdlpOutput.clear();
+                    m_ytdlpErrors.clear();
+                    if (m_hasPendingYtDlp) {
+                        m_hasPendingYtDlp = false;
+                        const QStringList args = m_pendingYtDlpArgs;
+                        const QString what = m_pendingYtDlpWhat;
+                        m_pendingYtDlpArgs.clear();
+                        m_pendingYtDlpWhat.clear();
+                        runYtDlp(args, what);
+                    }
+                    return;
+                }
+                if (m_ytdlpTimedOut) {
+                    m_ytdlpTimedOut = false;
+                    m_currentRequest.clear();
+                    emit busyChanged();
+                    return;
+                }
                 // STDOUT carries the rows; STDERR only ever says why it failed.
                 const QByteArray stdoutText = m_ytdlpOutput;
                 const QString errors = QString::fromUtf8(m_ytdlpErrors).trimmed();
@@ -348,6 +433,63 @@ bool YtMusic::cookieOk() const
     return sessions > 0;
 }
 
+void YtMusic::refreshCookieSource()
+{
+    // The source is resolved once at construction; cookies exported (or a
+    // sign-in completed) while the app runs should not need a restart to be
+    // seen. QML re-applies the result to the engine on cookieSourceChanged.
+    QString kind;
+    m_cookieSource = resolveCookieSource(&kind);
+    m_cookieKind = kind;
+    emit cookieSourceChanged();
+}
+
+bool YtMusic::loadCachedCredentials()
+{
+    if (!m_credentialsKey.isEmpty() && !m_clientVersion.isEmpty())
+        return true;
+    QFile file(m_credentialsCachePath);
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
+    const qint64 savedAt = static_cast<qint64>(root.value(QStringLiteral("savedAt")).toDouble());
+    // A week, like SoundCloud's client id: long enough that the scrape is
+    // rare, short enough that a rotated key costs days, not forever. A
+    // refused key (400/403) clears it immediately regardless (performSearch).
+    if (savedAt <= 0
+        || QDateTime::currentSecsSinceEpoch() - savedAt > 7 * 24 * 3600)
+        return false;
+    const QString key = root.value(QStringLiteral("key")).toString();
+    const QString version = root.value(QStringLiteral("clientVersion")).toString();
+    if (key.isEmpty() || version.isEmpty())
+        return false;
+    m_credentialsKey = key;
+    m_clientVersion = version;
+    return true;
+}
+
+void YtMusic::saveCachedCredentials() const
+{
+    if (m_credentialsKey.isEmpty() || m_clientVersion.isEmpty())
+        return;
+    QDir().mkpath(QFileInfo(m_credentialsCachePath).absolutePath());
+    QJsonObject root;
+    root.insert(QStringLiteral("key"), m_credentialsKey);
+    root.insert(QStringLiteral("clientVersion"), m_clientVersion);
+    root.insert(QStringLiteral("savedAt"),
+                static_cast<double>(QDateTime::currentSecsSinceEpoch()));
+    QFile file(m_credentialsCachePath);
+    if (file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        file.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
+}
+
+void YtMusic::clearCachedCredentials()
+{
+    m_credentialsKey.clear();
+    m_clientVersion.clear();
+    QFile::remove(m_credentialsCachePath);
+}
+
 void YtMusic::fail(const QString &message)
 {
     m_lastError = message;
@@ -361,11 +503,16 @@ void YtMusic::search(const QString &query)
     if (trimmed.isEmpty())
         return;
     m_pendingQuery = trimmed;
+    m_retriedCredentials = false;
     emit busyChanged();
-    if (m_credentialsKey.isEmpty() || m_clientVersion.isEmpty())
-        fetchCredentials();
-    else
+    if (m_credentialsKey.isEmpty() || m_clientVersion.isEmpty()) {
+        if (loadCachedCredentials())
+            performSearch(trimmed);
+        else
+            fetchCredentials();
+    } else {
         performSearch(trimmed);
+    }
 }
 
 // The key and client version are constants of the current music.youtube.com
@@ -387,8 +534,13 @@ void YtMusic::fetchCredentials()
     request.setTransferTimeout(15000);
     // Two searches in quick succession used to start two credential fetches,
     // whose replies both called performSearch() with whichever query came last.
-    if (m_credentialsReply)
+    // Disconnect + deleteLater too: abort alone left the reply parented to the
+    // manager, its handler returning early without ever deleting it.
+    if (m_credentialsReply) {
+        m_credentialsReply->disconnect(this);
         m_credentialsReply->abort();
+        m_credentialsReply->deleteLater();
+    }
     m_credentialsReply = m_network.get(request);
     QNetworkReply *const reply = m_credentialsReply;
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
@@ -417,6 +569,7 @@ void YtMusic::fetchCredentials()
         }
         m_credentialsKey = keyMatch.captured(1);
         m_clientVersion = versionMatch.captured(1);
+        saveCachedCredentials();
         performSearch(m_pendingQuery);
     });
 }
@@ -462,9 +615,18 @@ void YtMusic::performSearch(const QString &query)
         if (reply != m_searchReply)
             return;
         m_searchReply = nullptr;
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         reply->deleteLater();
         emit busyChanged();
         if (reply->error() != QNetworkReply::NoError) {
+            // A refused key is the one failure worth re-scraping for: the
+            // disk cache may hold a rotated-out key. Once per search.
+            if ((status == 400 || status == 403) && !m_retriedCredentials) {
+                m_retriedCredentials = true;
+                clearCachedCredentials();
+                fetchCredentials();
+                return;
+            }
             fail(tr("search failed: %1").arg(reply->errorString()));
             return;
         }
@@ -521,15 +683,11 @@ QString YtMusic::formatDuration(const QString &rawSeconds)
     bool ok = false;
     const qint64 seconds = rawSeconds.trimmed().toLongLong(&ok);
     // Not a number ("NA", empty, a live stream): no duration, rather than the
-    // string "NA" reaching a text label.
+    // string "NA" reaching a text label. Formatting itself lives in the shared
+    // Duration helper (duration.h) — four drifting copies was one too many.
     if (!ok || seconds <= 0)
         return {};
-    if (seconds >= 3600)
-        return QStringLiteral("%1:%2:%3")
-            .arg(seconds / 3600)
-            .arg((seconds / 60) % 60, 2, 10, QLatin1Char('0'))
-            .arg(seconds % 60, 2, 10, QLatin1Char('0'));
-    return QStringLiteral("%1:%2").arg(seconds / 60).arg(seconds % 60, 2, 10, QLatin1Char('0'));
+    return Duration::fromSeconds(seconds);
 }
 
 QStringList YtMusic::cookieArguments() const
@@ -547,10 +705,21 @@ QStringList YtMusic::cookieArguments() const
 void YtMusic::runYtDlp(const QStringList &extraArguments, const QString &what)
 {
     if (m_ytdlp.state() != QProcess::NotRunning) {
-        fail(tr("still working on: %1").arg(m_currentRequest));
+        // Supersede rather than refuse: clicking Your Likes while Watch Later
+        // is still loading must load Your Likes. Park the new request and let
+        // the finished handler start it (see the members above for why not
+        // kill+wait+restart synchronously).
+        m_pendingYtDlpArgs = extraArguments;
+        m_pendingYtDlpWhat = what;
+        m_hasPendingYtDlp = true;
+        m_ytdlpSuperseded = true;
+        m_ytdlpTimeout.stop();
+        m_ytdlp.kill();
         return;
     }
+    m_hasPendingYtDlp = false;
     m_ytdlpOutput.clear();
+    m_ytdlpErrors.clear();
     m_lastError.clear();
     m_currentRequest = what;
     emit lastErrorChanged();
@@ -563,6 +732,10 @@ void YtMusic::runYtDlp(const QStringList &extraArguments, const QString &what)
     m_ytdlp.setProgram(m_binary);
     m_ytdlp.setArguments(args);
     m_ytdlp.start();
+    // A huge playlist (or a stalled connection) must fail sometime: three
+    // minutes is far beyond a healthy flat-playlist fetch and short enough
+    // that the search box does not spin forever.
+    m_ytdlpTimeout.start(180000);
     emit busyChanged();
 }
 
@@ -578,9 +751,14 @@ void YtMusic::loadPlaylist(const QString &playlistId)
     runYtDlp({url}, tr("load %1").arg(id));
 }
 
-void YtMusic::loadUrl(const QString &url)
+void YtMusic::loadRadio(const QString &videoId)
 {
-    if (url.trimmed().isEmpty())
+    const QString id = videoId.trimmed();
+    if (id.isEmpty())
         return;
-    runYtDlp({url.trimmed()}, tr("load a URL"));
+    // YouTube Music's radio for a track is a playlist whose id derives from
+    // the video id; --flat-playlist lists it without resolving every entry.
+    const QString url = QStringLiteral("https://music.youtube.com/watch?v=%1&list=RDAMVM%1")
+                            .arg(id);
+    runYtDlp({url}, tr("load radio"));
 }

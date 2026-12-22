@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QProcess>
 #include <QString>
+#include <QTimer>
 #include <QVariantList>
 #include <QVector>
 
@@ -52,8 +53,10 @@ public:
     // The default sink's monitor source, e.g. "alsa_output.usb-....monitor".
     // Empty when it cannot be determined, which disables the analyser.
     static QString defaultMonitorSource();
-
-    QString configPath() const { return m_configPath; }
+    // The sink name out of `pactl info` output ("Default Sink: …"), or empty.
+    // Split from defaultMonitorSource() so the async resolution path and the
+    // synchronous one share exactly one parser.
+    static QString sinkFromPactlInfo(const QString &pactlInfoOutput);
 
 signals:
     void availableChanged();
@@ -62,6 +65,12 @@ signals:
 
 private:
     void start();
+    void startCava(const QString &source);
+    // Resolves the monitor source with `pactl info` in a child process — never
+    // synchronously on the GUI thread (the old path forked pactl and blocked
+    // for up to 4 s on every activation).
+    void resolveMonitorAsync();
+    void handlePactlFinished();
     void stop();
     void noteUnavailable(const QString &reason);
     void handleData();
@@ -71,8 +80,16 @@ private:
     QString m_configPath;
     QString m_startedForSource;
     QProcess m_process;
+    QProcess m_pactlProcess;
+    // While active, re-resolve the monitor every 30 s: switching the default
+    // sink (USB/Bluetooth reconnect) mid-track used to leave cava reading a
+    // dead source until the next track change.
+    QTimer m_sourceTimer;
     QByteArray m_buffer;
     QVariantList m_values;
     bool m_active = false;
     bool m_available = false;
+    // Last unavailable reason actually logged, so the 30 s monitor re-check
+    // cannot spam the journal when cava/pactl is simply absent.
+    QString m_lastUnavailableNote;
 };

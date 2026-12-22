@@ -71,6 +71,30 @@ Visualizer::Visualizer(QObject *parent, const QString &binary, const QString &co
                 const QString reason = QString::fromUtf8(m_process.readAllStandardError()).trimmed();
                 noteUnavailable(tr("cava exited (%1) %2").arg(code).arg(reason));
             });
+
+    connect(&m_process, &QProcess::started, this, [this] {
+        m_lastUnavailableNote.clear();
+        if (!m_available) {
+            m_available = true;
+            emit availableChanged();
+        }
+    });
+
+    m_pactlProcess.setProgram(QStringLiteral("pactl"));
+    m_pactlProcess.setArguments({QStringLiteral("info")});
+    connect(&m_pactlProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this](int, QProcess::ExitStatus) { handlePactlFinished(); });
+    connect(&m_pactlProcess, &QProcess::errorOccurred, this,
+            [this](QProcess::ProcessError error) {
+                if (error == QProcess::FailedToStart && m_active)
+                    noteUnavailable(tr("pactl is not available; using the synthetic animation"));
+            });
+
+    m_sourceTimer.setInterval(30000);
+    connect(&m_sourceTimer, &QTimer::timeout, this, [this] {
+        if (m_active)
+            resolveMonitorAsync();
+    });
 }
 
 Visualizer::~Visualizer()
@@ -80,6 +104,11 @@ Visualizer::~Visualizer()
 
 void Visualizer::noteUnavailable(const QString &reason)
 {
+    // Dedupe consecutive identical notes: the periodic monitor re-check would
+    // otherwise re-log (and re-attempt) every 30 s on a box without cava.
+    if (!m_available && !reason.isEmpty() && reason == m_lastUnavailableNote)
+        return;
+    m_lastUnavailableNote = reason;
     if (!reason.isEmpty())
         qWarning("huruwave: %s", qUtf8Printable(reason));
     if (!m_available)
@@ -94,22 +123,57 @@ void Visualizer::setActive(bool active)
         return;
     m_active = active;
     emit activeChanged();
-    if (active)
+    if (active) {
+        m_sourceTimer.start();
         start();
-    else
+    } else {
+        m_sourceTimer.stop();
         stop();
+    }
 }
 
 void Visualizer::start()
 {
     if (m_process.state() != QProcess::NotRunning)
         return;
+    resolveMonitorAsync();
+}
 
-    const QString source = defaultMonitorSource();
-    if (source.isEmpty()) {
+void Visualizer::resolveMonitorAsync()
+{
+    if (m_pactlProcess.state() != QProcess::NotRunning)
+        return;
+    m_pactlProcess.start();
+}
+
+void Visualizer::handlePactlFinished()
+{
+    if (!m_active)
+        return;
+    if (m_pactlProcess.exitCode() != 0) {
+        noteUnavailable(tr("pactl could not report a monitor source; using the synthetic animation"));
+        return;
+    }
+    const QString sink = sinkFromPactlInfo(QString::fromUtf8(m_pactlProcess.readAllStandardOutput()));
+    if (sink.isEmpty()) {
         noteUnavailable(tr("no monitor source found; using the synthetic animation"));
         return;
     }
+    const QString source = sink.endsWith(QStringLiteral(".monitor")) ? sink : sink + QStringLiteral(".monitor");
+
+    if (m_process.state() != QProcess::NotRunning) {
+        if (source == m_startedForSource)
+            return;  // periodic re-check: nothing moved
+        // The default sink changed under a live cava (USB/Bluetooth device
+        // arrived or left mid-track): restart it on the new monitor instead
+        // of analysing a dead source until the next track change.
+        stop();
+    }
+    startCava(source);
+}
+
+void Visualizer::startCava(const QString &source)
+{
     // A different monitor (Bluetooth speakers, the Scarlett coming back, the
     // default sink moving) means the running config is stale, so it is rewritten
     // only when that actually changes rather than on every track.
@@ -124,14 +188,8 @@ void Visualizer::start()
     m_buffer.clear();
     m_process.setArguments({QStringLiteral("-p"), m_configPath});
     m_process.start();
-    if (!m_process.waitForStarted(3000)) {
-        noteUnavailable(tr("could not start %1").arg(m_binary));
-        return;
-    }
-    if (!m_available) {
-        m_available = true;
-        emit availableChanged();
-    }
+    // Availability is reported from the started handler; a failed start
+    // (missing binary) arrives via errorOccurred -> noteUnavailable.
 }
 
 void Visualizer::stop()
@@ -195,15 +253,19 @@ QString Visualizer::defaultMonitorSource()
     if (pactl.exitCode() != 0)
         return {};
 
-    const QString output = QString::fromUtf8(pactl.readAllStandardOutput());
-    for (const QString &line : output.split(QLatin1Char('\n'))) {
+    const QString sink = sinkFromPactlInfo(QString::fromUtf8(pactl.readAllStandardOutput()));
+    if (sink.isEmpty())
+        return {};
+    // A monitor source is always the sink's name plus ".monitor".
+    return sink.endsWith(QStringLiteral(".monitor")) ? sink : sink + QStringLiteral(".monitor");
+}
+
+QString Visualizer::sinkFromPactlInfo(const QString &pactlInfoOutput)
+{
+    for (const QString &line : pactlInfoOutput.split(QLatin1Char('\n'))) {
         if (!line.startsWith(QStringLiteral("Default Sink:")))
             continue;
-        const QString sink = line.section(QLatin1Char(':'), 1).trimmed();
-        if (sink.isEmpty())
-            return {};
-        // A monitor source is always the sink's name plus ".monitor".
-        return sink.endsWith(QStringLiteral(".monitor")) ? sink : sink + QStringLiteral(".monitor");
+        return line.section(QLatin1Char(':'), 1).trimmed();
     }
     return {};
 }

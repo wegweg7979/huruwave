@@ -17,6 +17,10 @@ Rectangle {
 
     signal previousRequested()
     signal nextRequested()
+    // Routed through Main.qml's togglePlayPause() so the button, Space and
+    // MPRIS Play all do something when the engine is idle (queue ended,
+    // restored queue), where a bare cycle-pause is a no-op.
+    signal playPauseRequested()
     signal shuffleToggled()
     signal repeatCycled()
     signal queueRequested()
@@ -97,6 +101,7 @@ Rectangle {
 
             TransportButton {
                 glyph: "⏮"
+                accessibleName: qsTr("Previous track")
                 onActivated: bar.previousRequested()
             }
 
@@ -104,11 +109,13 @@ Rectangle {
                 glyph: Player.playing && !Player.paused ? "⏸" : "▶"
                 accent: true
                 glyphSize: 20
-                onActivated: Player.togglePause()
+                accessibleName: Player.playing && !Player.paused ? qsTr("Pause") : qsTr("Play")
+                onActivated: bar.playPauseRequested()
             }
 
             TransportButton {
                 glyph: "⏭"
+                accessibleName: qsTr("Next track")
                 onActivated: bar.nextRequested()
             }
         }
@@ -124,6 +131,8 @@ Rectangle {
                 font.family: Theme.fontFamily
                 font.pixelSize: 11
                 font.letterSpacing: 1
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("Shuffle")
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
                 TapHandler { onTapped: bar.shuffleToggled() }
             }
@@ -134,6 +143,8 @@ Rectangle {
                 font.family: Theme.fontFamily
                 font.pixelSize: 11
                 font.letterSpacing: 1
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("Repeat")
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
                 TapHandler { onTapped: bar.repeatCycled() }
             }
@@ -154,6 +165,8 @@ Rectangle {
                     id: volumeSlider
                     Layout.preferredWidth: 72
                     Layout.preferredHeight: 22
+                    Accessible.role: Accessible.Slider
+                    Accessible.name: qsTr("Volume")
 
                     readonly property real ratio: Math.min(1, Math.max(0, Player.volume / 130))
 
@@ -204,8 +217,10 @@ Rectangle {
                     color: Player.volume > 0 ? Theme.subtle : Theme.red
                     font.family: Theme.fontFamily
                     font.pixelSize: 11
+                    Accessible.role: Accessible.Button
+                    Accessible.name: Player.volume > 0 ? qsTr("Mute") : qsTr("Unmute")
                     HoverHandler { cursorShape: Qt.PointingHandCursor }
-                    TapHandler { onTapped: Player.setVolumeFromQml(Player.volume > 0 ? 0 : 100) }
+                    TapHandler { onTapped: Player.toggleMute() }
                 }
             }
 
@@ -238,6 +253,8 @@ Rectangle {
                 font.family: Theme.fontFamily
                 font.pixelSize: 11
                 font.letterSpacing: 1
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("Milkdrop visualizer")
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
                 TapHandler { onTapped: bar.visualizerRequested() }
             }
@@ -247,6 +264,8 @@ Rectangle {
                 color: Theme.subtle
                 font.family: Theme.fontFamily
                 font.pixelSize: 14
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("Keyboard shortcuts")
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
                 TapHandler { onTapped: bar.helpRequested() }
             }
@@ -261,7 +280,11 @@ Rectangle {
         property string glyph: ""
         property bool accent: false
         property int glyphSize: 16
+        property string accessibleName: ""
         signal activated()
+
+        Accessible.role: Accessible.Button
+        Accessible.name: button.accessibleName
 
         implicitWidth: 34
         implicitHeight: 34

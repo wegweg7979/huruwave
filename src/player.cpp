@@ -34,6 +34,10 @@ Player::Player(QObject *parent, const QString &mpvBinary, const QString &socketP
     connect(&m_socket, &QLocalSocket::connected, this, [this] {
         m_buffer.clear();
         m_observed = false;
+        // A live engine again: forget the crash that brought us here and the
+        // back-off counter that went with it.
+        m_restartAttempts = 0;
+        setError(QString());
         observe(IdTimePos, QStringLiteral("time-pos"));
         observe(IdDuration, QStringLiteral("duration"));
         observe(IdPause, QStringLiteral("pause"));
@@ -61,8 +65,11 @@ Player::Player(QObject *parent, const QString &mpvBinary, const QString &socketP
     });
     connect(&m_socket, &QLocalSocket::errorOccurred, this, [this](QLocalSocket::LocalSocketError error) {
         if (error == QLocalSocket::ServerNotFoundError || error == QLocalSocket::ConnectionRefusedError) {
-            // The socket is not up yet (or mpv just restarted); retry quietly.
-            m_reconnect.start(300);
+            // The socket is not up yet (or mpv just restarted); retry quietly —
+            // but only while an engine is actually launched. Retrying against a
+            // dead process just spins.
+            if (m_engineStarted)
+                m_reconnect.start(300);
             return;
         }
         setError(QStringLiteral("mpv socket: %1").arg(m_socket.errorString()));
@@ -71,17 +78,92 @@ Player::Player(QObject *parent, const QString &mpvBinary, const QString &socketP
     m_reconnect.setSingleShot(true);
     connect(&m_reconnect, &QTimer::timeout, this, &Player::connectSocket);
 
-    startEngine();
+    m_restart.setSingleShot(true);
+    connect(&m_restart, &QTimer::timeout, this, [this] {
+        if (!m_stopping && !m_engineStarted)
+            startEngine();
+    });
+
+    connect(&m_process, &QProcess::started, this, &Player::handleStarted);
+    connect(&m_process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            &Player::handleFinished);
+    connect(&m_process, &QProcess::errorOccurred, this, &Player::handleProcessError);
+
+    // Deliberately no startEngine() here: the engine starts on begin() (main,
+    // after the cookie source and volume are configured) or on the first
+    // command. Launching in the constructor meant mpv started cookie-less and
+    // was immediately terminated and relaunched by setCookieSource() on every
+    // signed-in launch, behind a synchronous waitForStarted().
 }
 
 Player::~Player()
 {
+    m_stopping = true;
+    m_restart.stop();
+    m_reconnect.stop();
     if (m_process.state() != QProcess::NotRunning) {
-        send({QStringLiteral("quit")});
+        if (m_socket.state() == QLocalSocket::ConnectedState)
+            send({QStringLiteral("quit")});
         m_process.waitForFinished(500);
-        if (m_process.state() != QProcess::NotRunning)
+        if (m_process.state() != QProcess::NotRunning) {
             m_process.kill();
+            m_process.waitForFinished(500);
+        }
     }
+}
+
+void Player::begin()
+{
+    startEngine();
+}
+
+void Player::handleStarted()
+{
+    m_reconnect.start(100);
+}
+
+void Player::handleProcessError(QProcess::ProcessError error)
+{
+    if (error == QProcess::FailedToStart) {
+        m_engineStarted = false;
+        // A missing binary will not fix itself by retrying; say so once.
+        setError(tr("could not start mpv (%1); is it installed?").arg(m_mpv));
+    }
+}
+
+void Player::handleFinished(int exitCode, QProcess::ExitStatus)
+{
+    m_engineStarted = false;
+    m_playing = false;
+    m_paused = false;
+    emit stateChanged();
+
+    if (m_pendingRestart) {
+        m_pendingRestart = false;
+        if (!m_stopping)
+            startEngine();
+        return;
+    }
+    if (m_stopping)
+        return;
+
+    // An exit nobody asked for. Restart with back-off rather than leaving the
+    // window controlling a corpse (previously nothing observed the exit at
+    // all), and give up after five tries so a broken mpv config cannot loop
+    // a process spawn forever.
+    if (m_restartAttempts >= 5) {
+        setError(tr("mpv keeps exiting (code %1); giving up — restart huruwave").arg(exitCode));
+        return;
+    }
+    scheduleRestart();
+}
+
+void Player::scheduleRestart()
+{
+    const int delay = qMin(8000, 500 << m_restartAttempts);
+    ++m_restartAttempts;
+    setError(tr("mpv exited; restarting…"));
+    m_restart.start(delay);
 }
 
 void Player::setError(const QString &message)
@@ -98,12 +180,17 @@ void Player::setCookieSource(const QString &cookiesFile, const QString &cookiesF
     m_cookiesFile = cookiesFile;
     m_cookiesFromBrowser = cookiesFromBrowser;
     // The cookie source is a command-line option, so it takes effect on the next
-    // engine start rather than mid-flight.
-    if (changed && m_process.state() != QProcess::NotRunning) {
-        m_process.closeWriteChannel();
+    // engine start rather than mid-flight. Before the first start (the normal
+    // startup path now) it is simply stored, and the engine launches with it.
+    // Mid-flight it restarts asynchronously: terminate now, relaunch from the
+    // finished handler — never a blocking wait on the GUI thread.
+    if (changed && m_engineStarted && m_process.state() != QProcess::NotRunning) {
+        m_pendingRestart = true;
         m_process.terminate();
-        m_process.waitForFinished(1500);
-        startEngine();
+        QTimer::singleShot(1500, this, [this] {
+            if (m_pendingRestart && m_process.state() != QProcess::NotRunning)
+                m_process.kill();
+        });
     }
 }
 
@@ -115,7 +202,12 @@ void Player::startEngine()
     QFile::remove(m_socketPath);
     QDir().mkpath(QFileInfo(m_socketPath).absolutePath());
 
+    m_stopping = false;
     QStringList args{
+        // --no-config: the user's mpv.conf must not be able to change or break
+        // playback nondeterministically (a stray vo/gpu/yt-dlp-hook setting in
+        // it used to be indistinguishable from an app bug).
+        QStringLiteral("--no-config"),
         QStringLiteral("--idle=yes"),
         QStringLiteral("--no-video"),
         QStringLiteral("--no-terminal"),
@@ -140,21 +232,29 @@ void Player::startEngine()
         ytdl << QStringLiteral("cookies=%1").arg(m_cookiesFile);
     if (!m_cookiesFromBrowser.isEmpty())
         ytdl << QStringLiteral("cookies-from-browser=%1").arg(m_cookiesFromBrowser);
-    ytdl << QStringLiteral("js-runtimes=node");
+    // YouTube's JS challenge needs a JS runtime, but which one is installed is
+    // the machine's business (the packaged Requires carries at most a
+    // Recommends): prefer deno, fall back to node, and name neither when the
+    // box has none rather than naming one yt-dlp then cannot run.
+    if (!QStandardPaths::findExecutable(QStringLiteral("deno")).isEmpty())
+        ytdl << QStringLiteral("js-runtimes=deno");
+    else if (!QStandardPaths::findExecutable(QStringLiteral("node")).isEmpty())
+        ytdl << QStringLiteral("js-runtimes=node");
     if (!ytdl.isEmpty())
         args << QStringLiteral("--ytdl-raw-options=%1").arg(ytdl.join(QLatin1Char(',')));
 
+    m_engineStarted = true;
     m_process.start(m_mpv, args);
-    if (!m_process.waitForStarted(3000)) {
-        setError(tr("could not start mpv (%1); is it installed?").arg(m_mpv));
-        return;
-    }
-    m_reconnect.start(100);
+    // Asynchronous: handleStarted() arms the socket retry, handleProcessError()
+    // reports a missing binary, handleFinished() restarts a crash. No wait.
 }
 
 void Player::connectSocket()
 {
-    if (m_socket.state() == QLocalSocket::ConnectedState)
+    if (!m_engineStarted)
+        return;
+    if (m_socket.state() == QLocalSocket::ConnectedState
+        || m_socket.state() == QLocalSocket::ConnectingState)
         return;
     m_socket.connectToServer(m_socketPath);
 }
@@ -172,6 +272,12 @@ void Player::send(const QJsonArray &command, bool withRequestId)
         request.insert(QStringLiteral("request_id"), m_nextRequestId++);
     QByteArray line = QJsonDocument(request).toJson(QJsonDocument::Compact);
     line.append('\n');
+
+    // The first command starts the engine (see begin()); before main() has
+    // configured cookies/volume this is exactly the path play() takes, and the
+    // command queues in order behind the observe_property registrations.
+    if (!m_engineStarted && !m_stopping)
+        startEngine();
 
     if (m_socket.state() != QLocalSocket::ConnectedState) {
         // Keeping the order matters: loadfile must not overtake set_property.
@@ -197,6 +303,7 @@ void Player::play(const QString &url)
 {
     if (url.isEmpty())
         return;
+    setError(QString());  // a new attempt supersedes the last failure's text
     m_position = 0;
     m_duration = 0;
     emit positionChanged();
@@ -245,11 +352,21 @@ void Player::seekRelative(double seconds)
 void Player::setVolume(int volume)
 {
     volume = qBound(0, volume, 130);
+    if (volume > 0)
+        m_preMuteVolume = volume;
     if (volume == m_volume)
         return;
     m_volume = volume;
     send({QStringLiteral("set_property"), QStringLiteral("volume"), m_volume});
     emit volumeChanged();
+}
+
+void Player::toggleMute()
+{
+    if (m_volume > 0)
+        setVolume(0);
+    else
+        setVolume(m_preMuteVolume > 0 ? m_preMuteVolume : 100);
 }
 
 void Player::handleProperty(int id, const QJsonValue &value)
@@ -295,7 +412,7 @@ void Player::handleProperty(int id, const QJsonValue &value)
                 m_playing = playing;
                 emit stateChanged();
                 if (playing)
-                    emit started();
+                    setError(QString());
             }
         }
         break;

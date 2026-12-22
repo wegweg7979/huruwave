@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QStringList>
 
 // What the command line decided, handed to the window.
 //
@@ -19,6 +20,9 @@ class Startup : public QObject {
     Q_PROPERTY(QString provider READ provider CONSTANT)
     Q_PROPERTY(QString playlist READ playlist CONSTANT)
     Q_PROPERTY(QString url READ url CONSTANT)
+    // Every playable positional (files dropped via the desktop entry, several
+    // files on the command line), in order. `url` stays as the first of them.
+    Q_PROPERTY(QStringList urls READ urls CONSTANT)
     Q_PROPERTY(QString appleWeb READ appleWeb CONSTANT)
     // True only when this build has QtWebEngine AND a Widevine CDM was found on
     // the machine, so the window never offers a surface that cannot play.
@@ -32,17 +36,36 @@ public:
     QString provider() const { return m_provider; }
     QString playlist() const { return m_playlist; }
     QString url() const { return m_url; }
+    QStringList urls() const { return m_urls; }
     QString appleWeb() const { return m_appleWeb; }
     bool appleWebAvailable() const { return m_appleWebAvailable; }
     QString appleWebCdm() const { return m_appleWebCdm; }
 
     void configure(const QString &query, const QString &provider, const QString &playlist,
                    const QString &url, const QString &appleWeb, bool appleWebAvailable,
-                   const QString &appleWebCdm);
+                   const QString &appleWebCdm, const QStringList &urls = {});
+
+    // A second launch's payload, re-emitted for the window (main.cpp wires
+    // SingleInstance to these). Typed signals on a registered singleton are
+    // what QML Connections can see; invoking QML functions by name from C++
+    // would be stringly-typed and silent on failure.
+    void dispatchRemoteUrls(const QStringList &urls) { emit remoteUrlsRequested(urls); }
+    void dispatchRemoteSearch(const QString &query, const QString &provider)
+    {
+        emit remoteSearchRequested(query, provider);
+    }
+    void dispatchRemotePlaylist(const QString &playlistId) { emit remotePlaylistRequested(playlistId); }
+    void dispatchRemoteAppleWeb(const QString &url) { emit remoteAppleWebRequested(url); }
 
     // Anything but the three known provider names becomes "ytmusic", which is
     // what the window's provider row assumes.
     static QString normaliseProvider(const QString &name);
+
+signals:
+    void remoteUrlsRequested(const QStringList &urls);
+    void remoteSearchRequested(const QString &query, const QString &provider);
+    void remotePlaylistRequested(const QString &playlistId);
+    void remoteAppleWebRequested(const QString &url);
 
 private:
     QString m_query;
@@ -54,4 +77,5 @@ private:
     QString m_appleWeb;
     bool m_appleWebAvailable = false;
     QString m_appleWebCdm;
+    QStringList m_urls;
 };

@@ -22,19 +22,19 @@ QString readFrom(const QString &filePath, const QString &key)
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
         return {};
 
-    // `key = value`, optionally quoted, optionally followed by a comment. A value
-    // that needs a `#` inside it must be quoted, which is how a cookies file path
-    // containing a hash survives.
-    const QRegularExpression re(QStringLiteral(R"re(^\s*%1\s*=\s*(.*?)\s*(?:#.*)?$)re")
+    // `key = "quoted"` or `key = bare`, optionally followed by a comment. The
+    // quoted alternative comes first and is anchored on the closing quote, so
+    // a `#` inside the quotes is part of the value (the old `(.*?)` non-greedy
+    // form stopped at the first `#` and truncated `"a#b"` to `"a`).
+    const QRegularExpression re(QStringLiteral(R"re(^\s*%1\s*=\s*(?:"([^"]*)"|(.*?))\s*(?:#.*)?$)re")
                                     .arg(QRegularExpression::escape(key)));
     while (!file.atEnd()) {
         const auto match = re.match(QString::fromUtf8(file.readLine()));
         if (!match.hasMatch())
             continue;
-        QString value = match.captured(1).trimmed();
-        if (value.size() >= 2 && value.startsWith(QLatin1Char('"')) && value.endsWith(QLatin1Char('"')))
-            value = value.mid(1, value.size() - 2);
-        return value;
+        if (match.capturedStart(1) >= 0)
+            return match.captured(1);
+        return match.captured(2).trimmed();
     }
     return {};
 }

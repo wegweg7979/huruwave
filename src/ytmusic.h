@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QProcess>
 #include <QString>
+#include <QTimer>
 #include <QVariantList>
 
 // YouTube Music browsing.
@@ -37,7 +38,8 @@ class YtMusic : public QObject {
     Q_PROPERTY(bool cookieOk READ cookieOk NOTIFY cookieSourceChanged)
 
 public:
-    explicit YtMusic(QObject *parent = nullptr, const QString &binary = {});
+    explicit YtMusic(QObject *parent = nullptr, const QString &binary = {},
+                     const QString &credentialsCachePath = {});
     ~YtMusic() override;
 
     bool busy() const
@@ -83,7 +85,12 @@ public:
 
     Q_INVOKABLE void search(const QString &query);
     Q_INVOKABLE void loadPlaylist(const QString &playlistId);
-    Q_INVOKABLE void loadUrl(const QString &url);
+    // YouTube Music's own radio for a track (RDAMVM<videoId>), appended to the
+    // queue by QML. This replaces the old loadUrl(), which nothing called.
+    Q_INVOKABLE void loadRadio(const QString &videoId);
+    // Re-resolves the cookie source (the user may have exported cookies or
+    // signed in since launch) and notifies; QML re-applies it to the engine.
+    Q_INVOKABLE void refreshCookieSource();
 
 signals:
     void busyChanged();
@@ -99,6 +106,13 @@ private:
     void performSearch(const QString &query);
     void runYtDlp(const QStringList &extraArguments, const QString &what);
     QStringList cookieArguments() const;
+    // The WEB_REMIX key/version, disk-cached for a week like SoundCloud's
+    // client_id (the home-page scrape is ~600 KB; doing it on every launch's
+    // first search was pure waste). A refused key (400/403) clears the cache
+    // and re-scrapes once.
+    bool loadCachedCredentials();
+    void saveCachedCredentials() const;
+    void clearCachedCredentials();
 
     QString m_binary;
     QProcess m_ytdlp;
@@ -116,4 +130,17 @@ private:
     QString m_cookieSource;
     QString m_cookieKind;
     QString m_currentRequest;
+    QString m_credentialsCachePath;
+    QTimer m_ytdlpTimeout;
+    bool m_retriedCredentials = false;
+    // Set while a deliberate kill (supersede/timeout) is in flight so the
+    // finished handler does not report the corpse as a result. A superseded
+    // request is parked in m_pendingYtDlp* and started by that same handler:
+    // starting a fresh QProcess synchronously after kill()+wait runs into
+    // the old run's finished signal arriving after the new one has begun.
+    bool m_ytdlpSuperseded = false;
+    bool m_ytdlpTimedOut = false;
+    bool m_hasPendingYtDlp = false;
+    QStringList m_pendingYtDlpArgs;
+    QString m_pendingYtDlpWhat;
 };

@@ -3,6 +3,7 @@
 #include <QAtomicInt>
 #include <QByteArray>
 #include <QMutex>
+#include <QMutexLocker>
 #include <QObject>
 #include <QProcess>
 #include <QString>
@@ -51,7 +52,14 @@ public:
     bool available() const { return m_available; }
     QString status() const { return m_status; }
     QString audioStatus() const { return m_audioStatus; }
-    QString presetName() const { return m_presetName; }
+    // Locked: the writer is the render thread (reportPresetName), the reader is
+    // QML on the GUI thread. An unguarded QString hand-off between them is a
+    // data race even though it usually "works".
+    QString presetName() const
+    {
+        QMutexLocker lock(&m_presetMutex);
+        return m_presetName;
+    }
 
     // Opening starts the monitor capture, closing stops it. The window binds its
     // `visible` to `open`; this is the state, not the widget.
@@ -102,6 +110,8 @@ signals:
 
 private:
     void startCapture();
+    void startCaptureWithSource(const QString &source);
+    void handleSourceFinished();
     void stopCapture();
     void handleCaptureData();
     // The whole visualizer cannot work (no projectM, no presets).
@@ -113,8 +123,12 @@ private:
     QString m_presetDir;
     QString m_monitorSource;
     QProcess m_capture;
+    // Resolves the monitor source (`pactl info`) without blocking the GUI
+    // thread on open; see Visualizer::resolveMonitorAsync for the twin.
+    QProcess m_sourceProcess;
     mutable QMutex m_pcmMutex;
     QByteArray m_pcm;
+    mutable QMutex m_presetMutex;
     QAtomicInt m_presetStep{0};
     QString m_status;
     QString m_audioStatus;

@@ -2,6 +2,8 @@
 
 #include <QColor>
 #include <QDebug>
+#include <QFontDatabase>
+#include <QGuiApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -53,7 +55,31 @@ const QRegularExpression &colorLine()
 QString valueFor(const QHash<QString, QString> &colors, const QString &key, const QString &fallback)
 {
     const QString value = colors.value(key);
-    return value.isEmpty() ? fallback : value;
+    // A malformed hex in a hand-edited theme must not flow into a QML colour
+    // binding (invalid colour = silent black/warnings); keep the last good one.
+    if (value.isEmpty() || !QColor(value).isValid())
+        return fallback;
+    return value;
+}
+
+// The hardcoded family is Omarchy's, but a box without that font installed
+// silently falls back per-glyph and the layout metrics change underfoot.
+// Pick the first family that actually exists; "monospace" always resolves.
+QString availableFontFamily()
+{
+    const QStringList wanted{
+        QStringLiteral("JetBrainsMono Nerd Font"),
+        QStringLiteral("JetBrainsMono"),
+        QStringLiteral("monospace"),
+    };
+    if (!QGuiApplication::instance())
+        return wanted.first();
+    const QFontDatabase db;
+    for (const QString &family : wanted) {
+        if (db.hasFamily(family))
+            return family;
+    }
+    return QStringLiteral("monospace");
 }
 
 }  // namespace
@@ -75,15 +101,29 @@ Theme::Theme(const QString &currentDirectory, const QString &stateDirectory, QOb
     if (m_hyprctl.isEmpty())
         m_hyprctl = QStringLiteral("hyprctl");
 
+    m_fontFamily = availableFontFamily();
+
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(120);
     connect(&m_debounce, &QTimer::timeout, this, &Theme::reload);
 
+    // Rounding is read asynchronously (see refreshRounding): no synchronous
+    // hyprctl wait on the startup path.
+    connect(&m_roundingProcess,
+            QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this](int, QProcess::ExitStatus) {
+                const QJsonObject root =
+                    QJsonDocument::fromJson(m_roundingProcess.readAllStandardOutput()).object();
+                if (!root.contains(QStringLiteral("int")))
+                    return;
+                const int radius = root.value(QStringLiteral("int")).toInt();
+                if (radius != m_radius) {
+                    m_radius = radius;
+                    emit changed();
+                }
+            });
+
     reload();
-    // Read here and on every theme switch, not on a timer: the old 5-second poll
-    // shelled out to hyprctl 720 times an hour, forever, for a number that only
-    // changes when the theme does.
-    refreshRounding();
 }
 
 Theme::~Theme() = default;
@@ -161,6 +201,11 @@ void Theme::reload()
 
     rearmWatcher();
     emit changed();
+
+    // A theme switch can carry a different rounding with it. This was promised
+    // by the original comment but never actually called from reload(), so the
+    // radius stayed at its startup value until the next launch.
+    refreshRounding();
 }
 
 void Theme::rearmWatcher()
@@ -182,19 +227,12 @@ void Theme::rearmWatcher()
 
 void Theme::refreshRounding()
 {
+    // Fire and forget: the finished handler in the constructor parses the
+    // answer. The old version blocked the GUI thread for up to 1.2 s at
+    // startup (and on every theme switch) waiting for hyprctl.
     if (m_roundingProcess.state() != QProcess::NotRunning)
         return;
-    m_roundingProcess.start(m_hyprctl, {QStringLiteral("-j"), QStringLiteral("getoption"), QStringLiteral("decoration:rounding")});
-    if (!m_roundingProcess.waitForFinished(1200)) {
-        m_roundingProcess.kill();
-        return;
-    }
-    const QJsonObject root = QJsonDocument::fromJson(m_roundingProcess.readAllStandardOutput()).object();
-    if (!root.contains(QStringLiteral("int")))
-        return;
-    const int radius = root.value(QStringLiteral("int")).toInt();
-    if (radius != m_radius) {
-        m_radius = radius;
-        emit changed();
-    }
+    m_roundingProcess.start(m_hyprctl,
+                            {QStringLiteral("-j"), QStringLiteral("getoption"),
+                             QStringLiteral("decoration:rounding")});
 }
