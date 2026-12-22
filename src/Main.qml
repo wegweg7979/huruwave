@@ -644,13 +644,17 @@ ApplicationWindow {
     function applyResults(kind, tracks) {
         const append = window.appendResults
         window.appendResults = false
+        // tracks arrives from C++ as a QVariantList, not a JS array: handing it
+        // to ListModel.append() directly makes Qt insert the whole list as ONE
+        // empty row ("1 results", blank title, not playable). Append row by row.
         if (!append) {
             results.clear()
-            if (tracks.length > 0)
-                results.append(tracks)
+            for (let i = 0; i < tracks.length; ++i)
+                results.append(tracks[i])
             resultView.currentIndex = tracks.length > 0 ? 0 : -1
-        } else if (tracks.length > 0) {
-            results.append(tracks)
+        } else {
+            for (let i = 0; i < tracks.length; ++i)
+                results.append(tracks[i])
         }
         // Playable counts matter before a click: Apple serves a 30-second
         // preview for most tracks and nothing for the rest; SoundCloud's
