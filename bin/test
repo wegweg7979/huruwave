@@ -113,13 +113,36 @@ import json, math, os, pathlib, shutil, struct, subprocess, sys, tempfile, wave
 
 app = sys.argv[1]
 root = tempfile.mkdtemp(prefix="huruwave-queue-")
-try:
-    state = os.path.join(root, "state")
+
+
+def round_trip(name, rows, index, root_dir):
+    """Seed a state file, run the window twice, return what came back.
+
+    Twice on purpose: the first run restores, the second restores what the first
+    wrote — a one-way check would pass even while the save side was destroying
+    the rows.
+    """
+    state = os.path.join(root_dir, name)
     os.makedirs(os.path.join(state, "huruwave"))
-    runtime_dir = os.path.join(root, "runtime")
+    runtime_dir = os.path.join(state, "runtime")
     os.makedirs(runtime_dir)
     os.chmod(runtime_dir, 0o700)
+    statefile = os.path.join(state, "huruwave", "state.json")
+    with open(statefile, "w") as handle:
+        json.dump({"volume": 100, "provider": "apple", "shuffle": False, "repeat": 0,
+                   "windowWidth": 1180, "windowHeight": 720, "milkdropFullscreen": False,
+                   "queue": rows, "queueIndex": index}, handle)
+    env = dict(os.environ, XDG_STATE_HOME=state, XDG_RUNTIME_DIR=runtime_dir,
+               QT_QPA_PLATFORM="offscreen", HURUWAVE_AO="null")
+    for attempt in range(2):
+        subprocess.run([app, "--shot", os.path.join(state, f"shot{attempt}.png"),
+                        "--shot-delay", "1500"], env=env, check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180)
+    with open(statefile) as handle:
+        return json.load(handle)
 
+
+try:
     wav = os.path.join(root, "tone.wav")
     with wave.open(wav, "wb") as out:
         out.setnchannels(1)
@@ -137,25 +160,10 @@ try:
     local = {"title": "tone.wav", "artist": "", "duration": "0:03", "thumbnail": "",
              "url": pathlib.Path(wav).as_uri(), "source": "local"}
 
-    statefile = os.path.join(state, "huruwave", "state.json")
-    with open(statefile, "w") as handle:
-        json.dump({"volume": 100, "provider": "apple", "shuffle": False, "repeat": 0,
-                   "windowWidth": 1180, "windowHeight": 720, "milkdropFullscreen": False,
-                   "queue": [apple, local], "queueIndex": 1}, handle)
-
-    env = dict(os.environ, XDG_STATE_HOME=state, XDG_RUNTIME_DIR=runtime_dir,
-               QT_QPA_PLATFORM="offscreen", HURUWAVE_AO="null")
-    # Twice: the first run restores, the second restores what the first wrote — a
-    # one-way check would pass even while the save side was destroying the rows.
-    for attempt in range(2):
-        subprocess.run([app, "--shot", os.path.join(root, f"shot{attempt}.png"),
-                        "--shot-delay", "1500"], env=env, check=True,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180)
-
-    with open(statefile) as handle:
-        document = json.load(handle)
-    rows = document.get("queue")
     problems = []
+
+    document = round_trip("roles", [apple, local], 1, root)
+    rows = document.get("queue")
     if not isinstance(rows, list) or len(rows) != 2:
         problems.append(f"expected 2 queue rows, got {rows!r}")
     elif any(row is None for row in rows):
@@ -170,12 +178,34 @@ try:
             problems.append(f"local row came back as {rows[1]!r}")
     if document.get("queueIndex") != 1:
         problems.append(f"queueIndex = {document.get('queueIndex')!r}, expected 1")
+
+    # The save cap (1000 rows), from both sides. Past it the position names a row
+    # that was NOT saved, so it must be -1 ('no current track') rather than a
+    # silently wrong neighbour; within it the position must survive untouched.
+    big = [{"title": f"row {i}", "artist": "", "duration": "", "thumbnail": "",
+            "url": f"file:///none/{i}.wav", "source": "local"} for i in range(1001)]
+
+    document = round_trip("past-cap", big, 1000, root)
+    rows = document.get("queue")
+    if not isinstance(rows, list) or len(rows) != 1000:
+        problems.append(f"past the cap: expected 1000 saved rows, got {len(rows) if isinstance(rows, list) else rows!r}")
+    if document.get("queueIndex") != -1:
+        problems.append(f"past the cap: queueIndex = {document.get('queueIndex')!r}, expected -1")
+
+    document = round_trip("within-cap", big, 999, root)
+    rows = document.get("queue")
+    if not isinstance(rows, list) or len(rows) != 1000:
+        problems.append(f"within the cap: expected 1000 saved rows, got {len(rows) if isinstance(rows, list) else rows!r}")
+    if document.get("queueIndex") != 999:
+        problems.append(f"within the cap: queueIndex = {document.get('queueIndex')!r}, expected 999")
+
     if problems:
         print("bin/test: queue restore round trip FAILED", file=sys.stderr)
         for problem in problems:
             print(f"  - {problem}", file=sys.stderr)
         sys.exit(1)
-    print("bin/test: queue restore round trip (2 rows, roles and queueIndex intact)")
+    print("bin/test: queue restore round trip (roles and queueIndex intact; 1000-row cap "
+          "keeps a resumable position and drops an unresumable one)")
 finally:
     shutil.rmtree(root, ignore_errors=True)
 PYEOF
