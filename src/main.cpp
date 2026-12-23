@@ -116,6 +116,28 @@ int runHeadless(Provider &provider, const std::function<void(Provider &)> &launc
     return exitCode;
 }
 
+// Flags that cannot put a window on anybody's screen: the ones answered before
+// the QML engine exists (--version/--help/--cookies-status/--widevine-status),
+// the explicitly offscreen renderer (--shot), and --no-window. Only these get
+// the offscreen platform fallback below; a plain launch with no display is a
+// real error and should keep failing loudly.
+bool avoidsDisplay(int argc, char *argv[])
+{
+    bool headless = false;
+    bool noWindow = false;
+    for (int i = 1; i < argc; ++i) {
+        const QLatin1String arg(argv[i]);
+        if (arg == QLatin1String("--version") || arg == QLatin1String("-v")
+            || arg == QLatin1String("--help") || arg == QLatin1String("-h")
+            || arg == QLatin1String("--cookies-status")
+            || arg == QLatin1String("--widevine-status") || arg == QLatin1String("--shot"))
+            headless = true;
+        else if (arg == QLatin1String("--no-window"))
+            noWindow = true;
+    }
+    return headless || noWindow;
+}
+
 }  // namespace
 
 int main(int argc, char *argv[])
@@ -160,6 +182,17 @@ int main(int argc, char *argv[])
     QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
     QtWebEngineQuick::initialize();
 #endif
+
+    // Qt aborts on a platform plugin it cannot initialise — qFatal, so SIGABRT
+    // with nothing on stdout or stderr and a coredump per run (the reason only
+    // shows up in the journal). QGuiApplication is constructed before the command
+    // line is parsed, so `huruwave --version` and every status/headless flag died
+    // that way over ssh, from cron, or in an agent's shell, before it could print
+    // a byte. Pick the offscreen platform for exactly those flags, and only when
+    // the environment has no platform of its own to offer.
+    if (avoidsDisplay(argc, argv) && qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")
+        && qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY") && qEnvironmentVariableIsEmpty("DISPLAY"))
+        qputenv("QT_QPA_PLATFORM", "offscreen");
 
     QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("huruwave"));

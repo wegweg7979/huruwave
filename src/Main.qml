@@ -136,12 +136,31 @@ ApplicationWindow {
     // Liked Music queue does not turn every save into a megabyte; the first
     // 1000 entries and the position within them are what a restart resumes.
     function persistQueue() {
+        // Every role the queue delegate reads, written out by hand: a ListModel
+        // row is a JS object, and handing it to a QVariantList property stores it
+        // as an opaque variant that QJsonArray::fromVariantList serialises as
+        // JSON null -- which is how a saved queue came back as [null, null, ...].
+        // A plain object of role keys converts to a QVariantMap properly. Keys the
+        // row does not carry are skipped rather than written as undefined.
+        const keys = ["id", "title", "artist", "album", "albumId", "duration", "thumbnail",
+                      "url", "webUrl", "playable", "source", "playlistId", "kind"]
         const rows = []
         const n = Math.min(queue.count, 1000)
-        for (let i = 0; i < n; ++i)
-            rows.push(queue.get(i))
+        for (let i = 0; i < n; ++i) {
+            const row = queue.get(i)
+            const plain = {}
+            for (let k = 0; k < keys.length; ++k)
+                if (row[keys[k]] !== undefined && row[keys[k]] !== null)
+                    plain[keys[k]] = row[keys[k]]
+            rows.push(plain)
+        }
+        if (queue.count > rows.length)
+            console.warn("huruwave: queue truncated for State: " + queue.count
+                         + " rows, saving " + rows.length)
         State.queue = rows
-        State.queueIndex = window.currentIndex
+        // Past the cap the position describes a row that was not saved, so it is
+        // "no current track" rather than a silent wrong one.
+        State.queueIndex = window.currentIndex < rows.length ? window.currentIndex : -1
     }
 
     // Re-apply the provider's cookie source to the engine (after a refresh).
@@ -823,7 +842,13 @@ ApplicationWindow {
     // Any queue shape change (add/remove/clear/radio-append) persists it.
     Connections {
         target: queue
-        function onCountChanged() { window.persistQueue() }
+        // Gated on `ready`, and never in persistQueue() itself: onCompleted calls
+        // that function explicitly (after playUrlList/playIndex and after the
+        // restore), and those writes must still land. What must not land is an
+        // intermediate one -- append() emits countChanged synchronously, so during
+        // the restore loop this handler used to rewrite State.queue/State.queueIndex
+        // while the loop was still reading them.
+        function onCountChanged() { if (window.ready) window.persistQueue() }
     }
 
     // The desktop's own controls: playerctl, the Omarchy bar's media module and
@@ -888,9 +913,15 @@ ApplicationWindow {
             window.currentIndex = 0
             window.currentTrack = track
         } else if (State.queue && State.queue.length > 0) {
-            for (let i = 0; i < State.queue.length; ++i)
-                queue.append(State.queue[i])
-            const restored = Math.max(-1, Math.min(queue.count - 1, State.queueIndex))
+            // Read out of the State properties BEFORE the model is touched: the
+            // appends below fire countChanged, and a handler that writes State.queue
+            // here truncates the very list this loop is walking (it used to stop
+            // after one row and then read back a clobbered queueIndex of -1).
+            const saved = State.queue
+            const savedIndex = State.queueIndex
+            for (let i = 0; i < saved.length; ++i)
+                queue.append(saved[i])
+            const restored = Math.max(-1, Math.min(queue.count - 1, savedIndex))
             if (restored >= 0) {
                 window.currentIndex = restored
                 window.currentTrack = queue.get(restored)

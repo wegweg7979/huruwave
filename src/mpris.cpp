@@ -264,7 +264,11 @@ double Mpris::volume() const
 
 bool Mpris::canPause() const
 {
-    return m_playbackStatus == QStringLiteral("Playing");
+    // MPRIS: CanPause is true whenever playback is not stopped — i.e. for Paused
+    // as well as Playing. Reporting it only while Playing made a paused player
+    // look unpausable/unresumable to clients that gate their controls on it (bar
+    // media modules, some media-key daemons), so Play could not bring it back.
+    return m_playbackStatus != QStringLiteral("Stopped");
 }
 
 QDBusObjectPath Mpris::currentTrackId() const

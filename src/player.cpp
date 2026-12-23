@@ -281,7 +281,18 @@ void Player::send(const QJsonArray &command, bool withRequestId)
 
     if (m_socket.state() != QLocalSocket::ConnectedState) {
         // Keeping the order matters: loadfile must not overtake set_property.
+        // A load, though, is superseded by the next one: an engine that is down
+        // (mpv exited, still starting) used to accumulate one queued loadfile per
+        // key press and replay them all on reconnect, skipping through the queue
+        // in a burst. Keep only the newest load; the cap is a backstop against a
+        // backlog that never drains.
+        if (command.first().toString() == QStringLiteral("loadfile"))
+            for (int i = m_pending.size() - 1; i >= 0; --i)
+                if (m_pending.at(i).contains("\"loadfile\""))
+                    m_pending.removeAt(i);
         m_pending.append(line);
+        while (m_pending.size() > 64)
+            m_pending.removeFirst();
         connectSocket();
         return;
     }

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 # Keep in step with rpm/huruwave.spec's Version: (the spec drives the package,
 # this drives --version and the iTunes fallback's User-Agent).
-project(huruwave VERSION 0.4.3 LANGUAGES CXX)
+project(huruwave VERSION 0.4.5 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

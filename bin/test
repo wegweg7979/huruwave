@@ -97,3 +97,90 @@ PYEOF
   }
 fi
 echo "bin/test: the window rendered ($shotdir/smoke.png)"
+
+# Then the queue round trip, the one path no unit test can reach: it crosses QML's
+# ListModel -> QVariantList -> JSON and back, and three separate bugs lived in that
+# seam — rows serialised as JSON null (a ListModel row is not a QVariantMap), the
+# restore loop clobbering the state it was reading (append() emits countChanged
+# synchronously, and the handler wrote State.queue mid-loop), and the adopted
+# position being saved as -1. Seed a state file, run the window twice offscreen,
+# and assert the values that came back. Hermetic: a private XDG_STATE_HOME, so the
+# user's own queue is never read or written, and no artwork URLs, so it needs no
+# network and runs in the container.
+if command -v python3 >/dev/null 2>&1; then
+  cat > "$shotdir/check-queue.py" <<'PYEOF'
+import json, math, os, pathlib, shutil, struct, subprocess, sys, tempfile, wave
+
+app = sys.argv[1]
+root = tempfile.mkdtemp(prefix="huruwave-queue-")
+try:
+    state = os.path.join(root, "state")
+    os.makedirs(os.path.join(state, "huruwave"))
+    runtime_dir = os.path.join(root, "runtime")
+    os.makedirs(runtime_dir)
+    os.chmod(runtime_dir, 0o700)
+
+    wav = os.path.join(root, "tone.wav")
+    with wave.open(wav, "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(44100)
+        out.writeframes(b"".join(struct.pack("<h", int(12000 * math.sin(2 * math.pi * 440 * t / 44100)))
+                                 for t in range(44100)))
+
+    # One catalog row carrying an album identity (the Apple shape) and one local
+    # file: between them they cover every role the queue delegate reads.
+    apple = {"id": "1440833098", "title": "Apple Album Row", "artist": "Ar", "album": "Al",
+             "albumId": "281116024", "duration": "", "thumbnail": "", "url": "",
+             "webUrl": "https://music.apple.com/gb/album/x?i=1440833098",
+             "playable": False, "source": "apple"}
+    local = {"title": "tone.wav", "artist": "", "duration": "0:03", "thumbnail": "",
+             "url": pathlib.Path(wav).as_uri(), "source": "local"}
+
+    statefile = os.path.join(state, "huruwave", "state.json")
+    with open(statefile, "w") as handle:
+        json.dump({"volume": 100, "provider": "apple", "shuffle": False, "repeat": 0,
+                   "windowWidth": 1180, "windowHeight": 720, "milkdropFullscreen": False,
+                   "queue": [apple, local], "queueIndex": 1}, handle)
+
+    env = dict(os.environ, XDG_STATE_HOME=state, XDG_RUNTIME_DIR=runtime_dir,
+               QT_QPA_PLATFORM="offscreen", HURUWAVE_AO="null")
+    # Twice: the first run restores, the second restores what the first wrote — a
+    # one-way check would pass even while the save side was destroying the rows.
+    for attempt in range(2):
+        subprocess.run([app, "--shot", os.path.join(root, f"shot{attempt}.png"),
+                        "--shot-delay", "1500"], env=env, check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180)
+
+    with open(statefile) as handle:
+        document = json.load(handle)
+    rows = document.get("queue")
+    problems = []
+    if not isinstance(rows, list) or len(rows) != 2:
+        problems.append(f"expected 2 queue rows, got {rows!r}")
+    elif any(row is None for row in rows):
+        problems.append("a queue row was serialised as null")
+    else:
+        # Values, not key presence: ListModel fills the roles it knows with "", so
+        # an absent key comes back as an empty string and a presence check is vacuous.
+        for key, want in apple.items():
+            if rows[0].get(key) != want:
+                problems.append(f"apple row {key} = {rows[0].get(key)!r}, expected {want!r}")
+        if (rows[1].get("title"), rows[1].get("url")) != (local["title"], local["url"]):
+            problems.append(f"local row came back as {rows[1]!r}")
+    if document.get("queueIndex") != 1:
+        problems.append(f"queueIndex = {document.get('queueIndex')!r}, expected 1")
+    if problems:
+        print("bin/test: queue restore round trip FAILED", file=sys.stderr)
+        for problem in problems:
+            print(f"  - {problem}", file=sys.stderr)
+        sys.exit(1)
+    print("bin/test: queue restore round trip (2 rows, roles and queueIndex intact)")
+finally:
+    shutil.rmtree(root, ignore_errors=True)
+PYEOF
+  python3 "$shotdir/check-queue.py" "$root/build/huruwave" || {
+    echo "bin/test: the queue did not survive a restart — see above" >&2
+    exit 1
+  }
+fi
