@@ -31,7 +31,7 @@ bin/test         # the Qt Test binary, offscreen
 ./build/huruwave https://music.youtube.com/watch?v=4CE29HLQSnk      # play a URL
 
 QT_QPA_PLATFORM=offscreen ./build/huruwave --shot /tmp/window.png   # render the window and exit
-./build/huruwave --version                                          # 0.4.5
+./build/huruwave --version                                          # 0.4.6
 ```
 
 `bin/build` writes into `build/`. On Hurunagus it is already installed from its own

@@ -14,7 +14,7 @@
 %global debug_package %{nil}
 
 Name:           huruwave
-Version:        0.4.5
+Version:        0.4.6
 Release:        1%{?dist}
 Summary:        An Omarchy-native music player: YouTube Music, Apple Music, SoundCloud and local files
 
@@ -147,6 +147,31 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/huruwave.desktop
 %{_datadir}/applications/huruwave.desktop
 
 %changelog
+* Wed Dec 23 2026 wegweg7979 <diode-crumble-0h@icloud.com> - 0.4.6-1
+- The queue now survives a restart. Rows were being saved as JSON null (a
+  ListModel row handed to a QVariantList property serialises as an opaque
+  variant), and the restore clobbered the state it was reading: append() emits
+  countChanged synchronously, so the handler rewrote State.queue/queueIndex
+  mid-loop and a multi-row queue came back as one row with no current track.
+  Rows are now materialised as plain role objects, the restore reads the saved
+  queue and position before touching the model, and the countChanged persist is
+  gated on startup being complete. Past the 1000-row save cap the position is
+  saved as "no current track" rather than naming a row that was not saved.
+- The flags that cannot open a window (--version, --help, --cookies-status,
+  --widevine-status, --search/--playlist --no-window, --shot) choose the offscreen
+  platform when the machine has no display, instead of aborting inside
+  QGuiApplication — which is constructed before the command line is parsed — as
+  an rc-134 core dump with nothing on stdout. A normal launch with no display
+  still fails loudly.
+- mpv's queued loads coalesce, so an engine that is down cannot replay a burst of
+  stale loads on reconnect and skip through the queue. MPRIS CanPause is true
+  whenever playback is not Stopped, per the spec, so a bar module or media-key
+  daemon can resume a paused player.
+- bin/test: a queue restore round trip (two runs, catalog and local rows, values
+  asserted, plus the 1000-row cap from both sides).
+* Tue Dec 22 2026 wegweg7979 <diode-crumble-0h@icloud.com> - 0.4.5-1
+- Search results are appended row by row, so the list model keeps every field of
+  a provider row (a QVariantList handed to append() became one field-less row).
 * Tue Dec 22 2026 wegweg7979 <diode-crumble-0h@icloud.com> - 0.4.4-1
 - Engine lifecycle, queue semantics, radio, paging and persistence hardened:
   mpv starts lazily and restarts with backoff after a crash; async pactl and
