@@ -251,7 +251,7 @@ int main(int argc, char *argv[])
     // header that lost its status line was only ever visible by looking at it.
     QCommandLineOption shotOption(QStringLiteral("shot"),
                                   QStringLiteral("render the window to a PNG and exit "
-                                                 "(run it with QT_QPA_PLATFORM=offscreen)"),
+                                                 "(renders offscreen when there is no display)"),
                                   QStringLiteral("file"));
     QCommandLineOption shotSizeOption(QStringLiteral("shot-size"),
                                       QStringLiteral("with --shot: WIDTHxHEIGHT (default 1180x720)"),
